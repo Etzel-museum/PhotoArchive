@@ -22,14 +22,19 @@ enum class Src(val key: String, val he: String) {
     }
 }
 
-/** [group] is the WhatsApp chat the file came from, when known (tagged from a chat export). */
+/**
+ * [group] is the WhatsApp chat the file came from, when known (tagged from a chat export).
+ * [fromGoogle]: it came in a Google Takeout export. [inPlace]: it lives in WhatsApp's folders, not the archive.
+ */
 class MediaItem(
     val file: File,
     val time: Long,
     val src: Src,
     val video: Boolean,
     val size: Long,
-    val group: String? = null
+    val group: String? = null,
+    val fromGoogle: Boolean = false,
+    val inPlace: Boolean = false
 ) {
     /** year*100+month, for month headers and the year filter. */
     val ym: Int = zoned(time).let { it.year * 100 + it.monthValue }

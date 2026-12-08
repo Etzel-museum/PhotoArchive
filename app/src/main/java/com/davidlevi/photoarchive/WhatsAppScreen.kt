@@ -121,7 +121,33 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
                 "סרטונים: ${fmtCount(videos.size)} · ${fmtSize(videos.sumOf { it.size })}"
         }
         c.addView(a.button("עיון ומחיקה", pal, pal.accentFill) { a.push(GalleryScreen(a, WaLibrary(a, w))) }, buttonLp())
+        c.addView(a.button("כפולים שכבר שמורים בארכיון", pal) { findCopies(w) }, buttonLp())
         c.addView(a.button("מחיקה לפי קבוצה", pal) { byGroupHelp(w) }, buttonLp())
+    }
+
+    /** WhatsApp files that also sit in the archive (e.g. from Google Photos): the WhatsApp copy can go. */
+    private fun findCopies(w: WaApp) {
+        val wait = AlertDialog.Builder(a).setMessage("משווה את קובצי וואטסאפ לארכיון…").setCancelable(false).show()
+        a.async({ runCatching { WhatsApp.archivedCopies(w, a.archive) } }) { r ->
+            wait.dismiss()
+            val copies = r.getOrElse { a.toast("שגיאה: ${it.message}"); return@async }
+            if (copies.isEmpty()) {
+                AlertDialog.Builder(a).setMessage("אין בתיקיית וואטסאפ קבצים שכבר שמורים בארכיון.")
+                    .setPositiveButton("אישור", null).show()
+                return@async
+            }
+            val bytes = copies.sumOf { it.size }
+            AlertDialog.Builder(a).setTitle("כפולים")
+                .setMessage(
+                    "ל-${fmtCount(copies.size)} קבצים בתיקיית וואטסאפ (${fmtSize(bytes)}) יש עותק זהה בארכיון.\n\n" +
+                        "מחיקה שלהם מתיקיית וואטסאפ תפנה ${fmtSize(bytes)}, והם יישארו שמורים בארכיון. " +
+                        "בצ'אט עצמו הם יופיעו מטושטשים."
+                )
+                .setPositiveButton("הצגה ומחיקה") { _, _ ->
+                    a.push(GalleryScreen(a, ListLibrary("כפולים – בתיקיית וואטסאפ", copies, listOf(Src.WA_RECEIVED, Src.WA_SENT))))
+                }
+                .setNegativeButton("סגירה", null).show()
+        }
     }
 
     private fun byGroupHelp(w: WaApp) {

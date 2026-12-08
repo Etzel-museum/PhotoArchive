@@ -9,7 +9,8 @@ import java.util.Locale
 
 /**
  * The archive folder: YYYY/MM/<file>, hidden from the gallery and Google Photos by a .nomedia file.
- * .index.json remembers each file's taken date and source; .trash holds deleted files for 30 days.
+ * .index.json remembers each file's taken date, source and whether it came from Google Photos;
+ * .trash holds deleted files for 30 days.
  */
 class Archive(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -30,8 +31,11 @@ class Archive(ctx: Context) {
     private val indexFile get() = File(root, ".index.json")
     private val trashIndexFile get() = File(trashDir, "index.json")
 
-    /** Archive-relative path -> (taken time, source). */
-    private val index = HashMap<String, Pair<Long, Src>>()
+    /** What the index knows about one archived file. [google]: it (or an identical copy) came in a Takeout export. */
+    class Entry(val time: Long, val src: Src, val google: Boolean = false)
+
+    /** Archive-relative path -> entry. */
+    private val index = HashMap<String, Entry>()
     private var indexFor: String? = null
 
     @Synchronized
@@ -50,7 +54,7 @@ class Archive(ctx: Context) {
             val o = JSONObject(indexFile.readText())
             for (k in o.keys()) {
                 val e = o.getJSONArray(k)
-                index[k] = e.getLong(0) to Src.of(e.getString(1))
+                index[k] = Entry(e.getLong(0), Src.of(e.getString(1)), e.optInt(2) == 1)
             }
         }
     }
@@ -58,7 +62,7 @@ class Archive(ctx: Context) {
     @Synchronized
     fun saveIndex() {
         val o = JSONObject()
-        for ((k, v) in index) o.put(k, JSONArray().put(v.first).put(v.second.key))
+        for ((k, v) in index) o.put(k, JSONArray().put(v.time).put(v.src.key).apply { if (v.google) put(1) })
         val tmp = File(root, ".index.json.tmp")
         tmp.writeText(o.toString())
         tmp.renameTo(indexFile)
@@ -81,11 +85,12 @@ class Archive(ctx: Context) {
                 val e = synchronized(this) { index[rel(f)] }
                 out += MediaItem(
                     f,
-                    e?.first ?: Media.dateFromName(f.name) ?: f.lastModified(),
-                    e?.second ?: Media.sourceOf(f),
+                    e?.time ?: Media.dateFromName(f.name) ?: f.lastModified(),
+                    e?.src ?: Media.sourceOf(f),
                     Media.isVideo(f),
                     f.length(),
-                    groups[f.name]
+                    groups[f.name],
+                    fromGoogle = e?.google == true
                 )
             }
         }
@@ -101,35 +106,73 @@ class Archive(ctx: Context) {
 
     /**
      * Moves [f] into YYYY/MM of [time]. If an identical file is already archived,
-     * [f] is just deleted (DUPLICATE). The caller saves the index when done.
+     * [f] is just deleted (DUPLICATE). With [google], the archived file is marked as having come
+     * from Google Photos, also when it was a duplicate. The caller saves the index when done.
      */
     fun add(
         f: File,
         time: Long,
         src: Src,
         sizes: MutableMap<Long, MutableList<File>>,
+        google: Boolean = false,
         onMoved: (File) -> Unit = {}
     ): Added {
         val len = f.length()
         sizes[len]?.forEach { old ->
-            if (sameContent(old, f)) return if (f.delete()) Added.DUPLICATE else Added.FAILED
+            if (sameContent(old, f)) {
+                if (!f.delete()) return Added.FAILED
+                if (google) markGoogle(old)
+                return Added.DUPLICATE
+            }
         }
         val dir = dirFor(time)
         dir.mkdirs()
         val dest = freeName(dir, f.name)
         if (!moveFile(f, dest)) return Added.FAILED
-        synchronized(this) { index[rel(dest)] = time to src }
+        synchronized(this) { index[rel(dest)] = Entry(time, src, google) }
         sizes.getOrPut(len) { mutableListOf() } += dest
         onMoved(dest)
         return Added.MOVED
     }
+
+    @Synchronized
+    private fun markGoogle(f: File) {
+        if (!f.path.startsWith(root.path + "/")) return
+        val k = rel(f)
+        val e = index[k]
+        index[k] = Entry(e?.time ?: Media.dateFromName(f.name) ?: f.lastModified(), e?.src ?: Media.sourceOf(f), true)
+    }
+
+    /**
+     * Marks archived files whose name appears in [names] (names seen in Takeout exports) as from Google Photos.
+     * For files imported before the mark existed. Returns how many were newly marked.
+     */
+    @Synchronized
+    fun markGoogleByName(names: Set<String>): Int {
+        var n = 0
+        for (m in items()) {
+            if (m.fromGoogle) continue
+            val name = m.file.name
+            if (name in names || name.replace(COPY_NO, "") in names) {
+                markGoogle(m.file)
+                n++
+            }
+        }
+        if (n > 0) saveIndex()
+        return n
+    }
+
+    /** Set once the one-time [markGoogleByName] pass has run. */
+    var googleBackfilled: Boolean
+        get() = prefs.getBoolean("googleBackfilled", false)
+        set(v) { prefs.edit().putBoolean("googleBackfilled", v).apply() }
 
     /** Corrects the taken date of an archived file, moving it to the right YYYY/MM. Returns its new path. */
     @Synchronized
     fun setTime(relPath: String, time: Long): File? {
         val f = File(root, relPath)
         if (!f.exists()) return null
-        val src = index[relPath]?.second ?: Media.sourceOf(f)
+        val old = index[relPath]
         val dir = dirFor(time)
         var dest = f
         if (f.parentFile?.path != dir.path) {
@@ -138,7 +181,7 @@ class Archive(ctx: Context) {
             if (!f.renameTo(dest)) dest = f
         }
         index.remove(relPath)
-        index[rel(dest)] = time to src
+        index[rel(dest)] = Entry(time, old?.src ?: Media.sourceOf(f), old?.google == true)
         return dest
     }
 
@@ -193,7 +236,7 @@ class Archive(ctx: Context) {
         for (m in items) {
             val dest = freeName(trashDir, "${now}_${m.file.name}")
             if (!moveFile(m.file, dest)) continue
-            t.put(dest.name, JSONObject().put("p", m.file.path).put("t", m.time).put("s", m.src.key))
+            t.put(dest.name, JSONObject().put("p", m.file.path).put("t", m.time).put("s", m.src.key).put("g", m.fromGoogle))
             index.remove(rel(m.file))
             n++
         }
@@ -227,7 +270,7 @@ class Archive(ctx: Context) {
             if (!moveFile(f, dest)) continue
             t.remove(name)
             out += dest.path
-            if (dest.path.startsWith(root.path + "/")) index[rel(dest)] = e.getLong("t") to Src.of(e.optString("s"))
+            if (dest.path.startsWith(root.path + "/")) index[rel(dest)] = Entry(e.getLong("t"), Src.of(e.optString("s")), e.optBoolean("g"))
         }
         writeTrash(t)
         saveIndex()
@@ -253,5 +296,7 @@ class Archive(ctx: Context) {
         const val FOLDER = "PhotoArchive"
         const val TRASH_DAYS = 30
         private val yearDir = Regex("\\d{4}")
+        /** "(1)" that freeName adds before the extension. */
+        private val COPY_NO = Regex("\\(\\d+\\)(?=\\.[^.]+$)")
     }
 }

@@ -100,6 +100,19 @@ object Takeout {
             .sortedWith(compareBy<Part>({ it.exportId }, { it.number }))
     }
 
+    /**
+     * One-time pass for files imported before the "from Google Photos" mark existed:
+     * any archived file whose name appears in the saved Takeout metadata gets the mark.
+     */
+    fun backfillGoogleMarks(archive: Archive) {
+        if (archive.googleBackfilled) return
+        archive.ensure()
+        // Name-only keys; the "<folder>/<name>" keys contain a slash.
+        val names = stateOf(archive).meta.keys.filterTo(HashSet()) { '/' !in it }
+        if (names.isNotEmpty()) archive.markGoogleByName(names)
+        archive.googleBackfilled = true
+    }
+
     /** Date shown for an export id like "20261116T101010Z". */
     fun exportDate(id: String): String = Media.dateFromName(id)?.let { fmtDate(it) } ?: id
 
@@ -175,7 +188,7 @@ object Takeout {
                     if (exif == null && meta != null) Media.writeExifTime(t, meta)
                     val len = t.length()
                     val fallback = if (e.time > 0) e.time else System.currentTimeMillis()
-                    val added = archive.add(t, time ?: fallback, Media.sourceByName(name), sizes) { dest ->
+                    val added = archive.add(t, time ?: fallback, Media.sourceByName(name), sizes, google = true) { dest ->
                         if (time == null) st.undated[archive.rel(dest)] = e.name
                     }
                     when (added) {

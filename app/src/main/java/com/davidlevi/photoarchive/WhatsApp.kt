@@ -71,13 +71,31 @@ object WhatsApp {
                     asSrc ?: if (f.parentFile?.name == "Sent") Src.WA_SENT else Src.WA_RECEIVED,
                     Media.isVideo(f),
                     f.length(),
-                    groups[f.name]
+                    groups[f.name],
+                    inPlace = true
                 )
             }
         }
         out.sortByDescending { it.time }
         return out
     }
+
+    /** WhatsApp files that have an identical copy in the archive (e.g. imported from Google Photos). */
+    fun archivedCopies(w: WaApp, archive: Archive): List<MediaItem> {
+        val sizes = archive.sizeIndex()
+        return mediaItems(w, archive.groups()).filter { m ->
+            sizes[m.size]?.any { sameContent(it, m.file) } == true
+        }
+    }
+}
+
+/** A fixed list of items as a gallery library; files deleted meanwhile drop out on reload. */
+class ListLibrary(
+    override val title: String,
+    private val list: List<MediaItem>,
+    override val sources: List<Src>
+) : Library {
+    override fun load() = list.filter { it.file.exists() }
 }
 
 /** WhatsApp's media as a gallery library. */

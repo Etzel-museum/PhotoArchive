@@ -33,6 +33,9 @@ class ArchiveLibrary(private val a: MainActivity) : Library {
     }
 }
 
+/** The location filter: everything, archive files, WhatsApp files shown in place, files from a Takeout export. */
+private val PLACES = arrayOf("כל המיקומים", "בארכיון", "בתיקיית וואטסאפ", "הגיע מ-Google Photos")
+
 /** A frame as tall as it is wide. */
 class SquareFrame(ctx: Context) : FrameLayout(ctx) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
@@ -61,6 +64,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     private var src: Src? = null
     /** null = all; "" = WhatsApp files whose chat is unknown; else a chat name. */
     private var group: String? = null
+    private var place = 0 // index into PLACES
     private var bySize = false
 
     private val span = 4
@@ -72,6 +76,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     private val typeChip = chip { pickType() }
     private val srcChip = chip { pickSrc() }
     private val groupChip = chip { pickGroup() }
+    private val placeChip = chip { pickPlace() }
     private val sortChip = chip { pickSort() }
     private val empty = a.label("", 17f, pal.muted).apply {
         gravity = Gravity.CENTER
@@ -118,7 +123,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
             isHorizontalScrollBarEnabled = false
             addView(a.hbox().apply {
                 setPadding(a.dpi(12), 0, a.dpi(12), a.dpi(8))
-                for (c in listOf(yearChip, typeChip, srcChip, groupChip, sortChip)) {
+                for (c in listOf(yearChip, placeChip, typeChip, srcChip, groupChip, sortChip)) {
                     addView(c, lp(WRAP, WRAP).apply { marginEnd = a.dpi(8) })
                 }
             })
@@ -165,16 +170,25 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
             setOnClickListener { onClick() }
         }
 
+    private fun placeMatch(m: MediaItem, p: Int) = when (p) {
+        1 -> !m.inPlace
+        2 -> m.inPlace
+        3 -> m.fromGoogle
+        else -> true
+    }
+
     private fun matches(
         m: MediaItem,
         checkYear: Boolean = true,
         checkSrc: Boolean = true,
-        checkGroup: Boolean = true
+        checkGroup: Boolean = true,
+        checkPlace: Boolean = true
     ) =
         (!checkYear || year == null || m.ym / 100 == year) &&
             (type == 0 || (type == 2) == m.video) &&
             (!checkSrc || src == null || m.src == src) &&
-            (!checkGroup || group == null || (m.isWhatsApp && (m.group ?: "") == group))
+            (!checkGroup || group == null || (m.isWhatsApp && (m.group ?: "") == group)) &&
+            (!checkPlace || placeMatch(m, place))
 
     private fun refilter() {
         shown = all.filter { matches(it) }
@@ -186,6 +200,8 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         srcChip.text = "${src?.he ?: "כל המקורות"} ▾"
         groupChip.text = "${groupLabel(group)} ▾"
         groupChip.visibility = if (all.any { it.isWhatsApp }) View.VISIBLE else View.GONE
+        placeChip.text = "${PLACES[place]} ▾"
+        placeChip.visibility = if (all.any { it.inPlace || it.fromGoogle }) View.VISIBLE else View.GONE
         sortChip.text = "${if (bySize) "הגדולים קודם" else "לפי תאריך"} ▾"
         subtitle.text = "${fmtCount(shown.size)} פריטים · ${fmtSize(shown.sumOf { it.size })}"
 
@@ -235,6 +251,14 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         }
         AlertDialog.Builder(a).setTitle("מקור")
             .setItems(labels.toTypedArray()) { _, i -> src = keys[i]; refilter() }.show()
+    }
+
+    /** "Came from Google Photos" counts duplicates too, so per year it can be compared with Google Photos itself. */
+    private fun pickPlace() {
+        val base = all.filter { matches(it, checkPlace = false) }
+        val labels = PLACES.indices.map { p -> "${PLACES[p]} (${fmtCount(base.count { placeMatch(it, p) })})" }
+        AlertDialog.Builder(a).setTitle("מיקום")
+            .setItems(labels.toTypedArray()) { _, i -> place = i; refilter() }.show()
     }
 
     private fun groupLabel(g: String?) = when (g) {

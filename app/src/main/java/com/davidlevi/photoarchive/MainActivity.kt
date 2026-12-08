@@ -97,7 +97,7 @@ class MainActivity : Activity() {
 
     private fun start() {
         stack.clear()
-        async({ archive.ensure(); archive.purgeTrash() }) {}
+        async({ archive.ensure(); archive.purgeTrash(); Takeout.backfillGoogleMarks(archive) }) {}
         push(HomeScreen(this))
     }
 
