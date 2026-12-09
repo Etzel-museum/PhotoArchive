@@ -20,7 +20,7 @@ class GroupTagActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        archive = Archive(this)
+        archive = Archive.get(this)
         if (!hasStorageAccess()) {
             Toast.makeText(this, "צריך קודם לפתוח את ארכיון תמונות ולאשר גישה לקבצים", Toast.LENGTH_LONG).show()
             finish()

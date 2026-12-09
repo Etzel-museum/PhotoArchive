@@ -62,7 +62,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pal = Palette.of(this)
-        archive = Archive(this)
+        archive = Archive.get(this)
         thumbs = Thumbs()
         window.statusBarColor = pal.bg
         window.navigationBarColor = pal.bg

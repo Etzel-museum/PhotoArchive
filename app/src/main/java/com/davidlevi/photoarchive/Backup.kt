@@ -147,6 +147,9 @@ object Backup {
     /** Top folder for disk backups; on the PC the shared folder itself plays this part. */
     const val DISK_FOLDER = "גיבוי משפחתי"
 
+    /** The largest file a FAT32 disk can hold is one byte under 4 GB. */
+    private const val FAT32_MAX = 4L shl 30
+
     private val logs = HashMap<String, BackupLog>()
 
     fun log(archive: Archive, kind: String): BackupLog = synchronized(logs) {
@@ -265,6 +268,10 @@ object Backup {
         var copied = 0
         var bytes = 0L
         var failed = 0
+        /** Files of 4 GB and up that the disk refused (FAT32 disks can't hold them). */
+        var tooBig = 0
+        /** Why the copying stopped early (connection lost, target full…), or null. */
+        var stopReason: String? = null
         var left = 0
         var deleted = 0
         var freed = 0L
@@ -288,17 +295,34 @@ object Backup {
         val name = cfg.name
         val log = log(archive, kind)
         val todo = items(archive, cfg).filter { log.remote(it.file, it.size) == null }
+        var errorsInARow = 0
+        var bigRefused = false
         for ((i, it) in todo.withIndex()) {
             if (cancelled() || System.currentTimeMillis() > deadline) { r.left = todo.size - i; break }
             if (i % 5 == 0) progress(i, todo.size)
             if (!it.file.exists()) continue
-            val ok = runCatching { copyOne(t, it, "$name/${it.remote}") }.getOrNull()
+            val big = t is FileTarget && it.size >= FAT32_MAX
+            // Once the disk refused one huge file, don't write gigabytes again just to be refused.
+            if (big && bigRefused) { r.tooBig++; continue }
+            val res = runCatching { copyOne(t, it, "$name/${it.remote}") }
+            val ok = res.getOrNull()
             if (ok != null) {
                 log.put(it.file, it.size, ok)
                 r.copied++
                 r.bytes += it.size
+                errorsInARow = 0
+            } else if (big) {
+                bigRefused = true
+                r.tooBig++
             } else {
                 r.failed++
+                // A lost connection (or a full PC) fails every file, each after a long timeout: stop.
+                if (res.isFailure && ++errorsInARow >= 3) {
+                    r.left = todo.size - i - 1
+                    r.stopReason = "ההעתקה נעצרה כי כמה קבצים ברצף נכשלו – אולי החיבור נותק, או שאין מספיק מקום שם (${t.label}). " +
+                        "(${res.exceptionOrNull()?.message ?: "שגיאה"})"
+                    break
+                }
             }
         }
         progress(todo.size, todo.size)

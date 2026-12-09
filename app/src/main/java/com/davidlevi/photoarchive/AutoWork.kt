@@ -55,7 +55,7 @@ object AutoWork {
     }
 
     fun runOnce(ctx: Context, stopped: () -> Boolean) {
-        val archive = Archive(ctx)
+        val archive = Archive.get(ctx)
         val cfg = BackupConfig(ctx)
         val deadline = System.currentTimeMillis() + BUDGET_MS
         val gone = ArrayList<String>()
@@ -100,6 +100,8 @@ object AutoWork {
                         cfg.lastError = null
                         Backup.autoDelete(archive, cfg, t, key, r)
                         gone += r.deletedPaths
+                    } else if (r.stopReason != null) {
+                        cfg.lastError = r.stopReason
                     } else if (r.failed > 0) {
                         cfg.lastError = "${fmtCount(r.failed)} קבצים לא הועתקו"
                     }

@@ -145,6 +145,9 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         val lines = mutableListOf("הועתקו $where: ${fmtCount(r.copied)} (${fmtSize(r.bytes)})")
         if (r.failed > 0) lines += "לא הצליחו: ${fmtCount(r.failed)} – ינסו שוב בפעם הבאה."
         if (r.left > 0) lines += "נשארו להעתקה: ${fmtCount(r.left)} – אפשר להמשיך מתי שרוצים."
+        r.stopReason?.let { lines += "\n$it" }
+        if (r.tooBig > 0) lines += "\n${fmtCount(r.tooBig)} קבצים גדולים מ-4GB לא נכנסו לדיסק. כנראה הוא בפורמט FAT32, " +
+            "שלא מקבל קבצים כאלה. אפשר לפרמט אותו במחשב ל-exFAT (זה מוחק את מה שיש עליו), או לגבות אותם למחשב."
         if (r.copied == 0 && r.failed == 0 && r.left == 0) lines[0] = "הכול כבר היה בגיבוי ✓"
         if (r.deleted > 0) lines += "נמחקו מהטלפון (שמורים בגיבוי): ${fmtCount(r.deleted)} · ${fmtSize(r.freed)}"
         AlertDialog.Builder(a).setTitle("הגיבוי הסתיים").setMessage(lines.joinToString("\n"))

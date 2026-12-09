@@ -12,7 +12,7 @@ import java.util.Locale
  * .index.json remembers each file's taken date, source and whether it came from Google Photos;
  * .trash holds deleted files for 30 days.
  */
-class Archive(ctx: Context) {
+class Archive private constructor(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
     /** Folder lists for fast opening; shared with WhatsApp's folders. Kept in the app's own storage. */
@@ -363,6 +363,16 @@ class Archive(ctx: Context) {
     fun purgeTrash() = emptyTrash(System.currentTimeMillis() - TRASH_DAYS * 86_400_000L)
 
     companion object {
+        @Volatile private var shared: Archive? = null
+
+        /**
+         * The one Archive of the app: the screens, the share target and the automatic run all use it,
+         * so none of them saves an old copy of the index over what another one just added.
+         */
+        fun get(ctx: Context): Archive = shared ?: synchronized(this) {
+            shared ?: Archive(ctx.applicationContext).also { shared = it }
+        }
+
         const val FOLDER = "PhotoArchive"
         const val TRASH_DAYS = 30
         private val yearDir = Regex("\\d{4}")

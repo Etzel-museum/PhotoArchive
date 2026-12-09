@@ -79,8 +79,12 @@ abstract class BackupTarget : Closeable {
         return same
     }
 
+    /**
+     * The file's text, or null if there is no such file. A file that is there but can't be read throws:
+     * callers decide from "missing" to write a new one, which must never happen to an existing file.
+     */
     fun readText(path: String): String? =
-        if (size(path) < 0) null else runCatching { openRead(path).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+        if (size(path) < 0) null else openRead(path).use { it.readBytes().toString(Charsets.UTF_8) }
 
     /** For the backup's own small files only (.owner, .meta/…): replaces what was there. */
     fun writeText(path: String, text: String) {

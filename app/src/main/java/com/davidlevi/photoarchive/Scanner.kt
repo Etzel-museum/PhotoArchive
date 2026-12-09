@@ -95,6 +95,9 @@ object Scanner {
             if (cancelled()) break
             if (i % 10 == 0) progress(i, files.size)
             if (!f.exists()) continue
+            // Maybe still being written (a video being recorded, a download, the camera's ".pending" file):
+            // left for next time.
+            if (f.name.startsWith(".") || System.currentTimeMillis() - f.lastModified() < 2 * 60_000L) { r.kept++; continue }
             val t = Media.takenTime(f)
             if (keepDays > 0 && t >= cutoff) { r.kept++; continue }
             val len = f.length()
