@@ -61,29 +61,34 @@ object WhatsApp {
      * WhatsApp's photos/videos where they are (they are never moved – that would break the chats).
      * [groups] tags them with their chat; [asSrc] overrides the received/sent source.
      */
-    fun mediaItems(w: WaApp, groups: Map<String, String>, asSrc: Src? = null): List<MediaItem> {
+    fun mediaItems(
+        w: WaApp, archive: Archive, asSrc: Src? = null, fresh: Boolean = false
+    ): List<MediaItem> {
+        val groups = archive.groups()
         val out = ArrayList<MediaItem>()
-        for (d in mediaDirs(w)) {
-            d.walkTopDown().filter { it.isFile && Media.isMedia(it) }.forEach { f ->
-                out += MediaItem(
-                    f,
-                    Media.dateFromName(f.name) ?: f.lastModified(),
-                    asSrc ?: if (f.parentFile?.name == "Sent") Src.WA_SENT else Src.WA_RECEIVED,
-                    Media.isVideo(f),
-                    f.length(),
-                    groups[f.name],
-                    inPlace = true
-                )
-            }
+        for (i in archive.dirCache.list(mediaDirs(w), fresh)) {
+            val f = i.file
+            out += MediaItem(
+                f,
+                Media.dateFromName(f.name) ?: i.mtime,
+                asSrc ?: if (f.parentFile?.name == "Sent") Src.WA_SENT else Src.WA_RECEIVED,
+                Media.isVideo(f),
+                i.size,
+                groups[f.name],
+                inPlace = true
+            )
         }
         out.sortByDescending { it.time }
         return out
     }
 
-    /** WhatsApp files that have an identical copy in the archive (e.g. imported from Google Photos). */
+    /**
+     * WhatsApp files that have an identical copy in the archive (e.g. imported from Google Photos).
+     * Read from the disk, not the folder cache: what it finds is offered for deletion.
+     */
     fun archivedCopies(w: WaApp, archive: Archive): List<MediaItem> {
         val sizes = archive.sizeIndex()
-        return mediaItems(w, archive.groups()).filter { m ->
+        return mediaItems(w, archive, fresh = true).filter { m ->
             sizes[m.size]?.any { sameContent(it, m.file) } == true
         }
     }
@@ -95,12 +100,12 @@ class ListLibrary(
     private val list: List<MediaItem>,
     override val sources: List<Src>
 ) : Library {
-    override fun load() = list.filter { it.file.exists() }
+    override fun load(fresh: Boolean) = list.filter { it.file.exists() }
 }
 
 /** WhatsApp's media as a gallery library. */
 class WaLibrary(private val a: MainActivity, private val w: WaApp) : Library {
     override val title = "${w.name} – תמונות וסרטונים"
     override val sources = listOf(Src.WA_RECEIVED, Src.WA_SENT)
-    override fun load() = WhatsApp.mediaItems(w, a.archive.groups())
+    override fun load(fresh: Boolean) = WhatsApp.mediaItems(w, a.archive, fresh = fresh)
 }

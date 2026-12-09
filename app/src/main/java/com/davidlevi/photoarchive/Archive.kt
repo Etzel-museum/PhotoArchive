@@ -15,6 +15,9 @@ import java.util.Locale
 class Archive(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
+    /** Folder lists for fast opening; shared with WhatsApp's folders. Kept in the app's own storage. */
+    val dirCache = DirCache(File(ctx.filesDir, "dir-cache.json"))
+
     var root: File
         get() = File(prefs.getString("root", null) ?: defaultRoot().path)
         set(v) { prefs.edit().putString("root", v.path).apply() }
@@ -74,33 +77,38 @@ class Archive(ctx: Context) {
     private fun dirFor(time: Long): File =
         zoned(time).let { File(root, String.format(Locale.US, "%04d/%02d", it.year, it.monthValue)) }
 
-    /** Every photo/video in the archive, newest first. */
-    fun items(): List<MediaItem> {
+    /**
+     * Every photo/video in the archive, newest first. Folders that did not change since the last
+     * look come from [dirCache]; [fresh] reads every folder from the disk.
+     */
+    fun items(fresh: Boolean = false): List<MediaItem> {
         ensure()
         val groups = groups()
+        val years = root.listFiles()?.filter { it.isDirectory && yearDir.matches(it.name) } ?: emptyList()
         val out = ArrayList<MediaItem>()
-        root.listFiles()?.forEach { y ->
-            if (!y.isDirectory || !yearDir.matches(y.name)) return@forEach
-            y.walkTopDown().filter { it.isFile && Media.isMedia(it) }.forEach { f ->
-                val e = synchronized(this) { index[rel(f)] }
-                out += MediaItem(
-                    f,
-                    e?.time ?: Media.dateFromName(f.name) ?: f.lastModified(),
-                    e?.src ?: Media.sourceOf(f),
-                    Media.isVideo(f),
-                    f.length(),
-                    groups[f.name],
-                    fromGoogle = e?.google == true
-                )
-            }
+        for (i in dirCache.list(years, fresh)) {
+            val f = i.file
+            val e = synchronized(this) { index[rel(f)] }
+            out += MediaItem(
+                f,
+                e?.time ?: Media.dateFromName(f.name) ?: i.mtime,
+                e?.src ?: Media.sourceOf(f),
+                Media.isVideo(f),
+                i.size,
+                groups[f.name],
+                fromGoogle = e?.google == true
+            )
         }
         out.sortByDescending { it.time }
         return out
     }
 
-    /** File size -> archive files of that size; used to spot files that are already archived. */
+    /**
+     * File size -> archive files of that size; used to spot files that are already archived.
+     * Always read from the disk: it decides what counts as a duplicate.
+     */
     fun sizeIndex(): MutableMap<Long, MutableList<File>> =
-        items().groupByTo(HashMap<Long, MutableList<File>>(), { it.size }, { it.file })
+        items(fresh = true).groupByTo(HashMap<Long, MutableList<File>>(), { it.size }, { it.file })
 
     enum class Added { MOVED, DUPLICATE, FAILED }
 

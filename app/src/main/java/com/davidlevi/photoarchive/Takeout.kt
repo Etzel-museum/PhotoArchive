@@ -278,6 +278,7 @@ object Takeout {
             st.undated.remove(rel)
             val f = archive.setTime(rel, t) ?: continue
             Media.writeExifTime(f, t)
+            f.parentFile?.let { archive.dirCache.forget(it) } // rewritten in place: its size changed
             n++
         }
         return n

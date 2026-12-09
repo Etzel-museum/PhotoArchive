@@ -114,7 +114,7 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
         val c = card("תמונות וסרטונים מוואטסאפ")
         val status = text("סופר…", pal.text)
         c.addView(status)
-        a.async({ WhatsApp.mediaItems(w, a.archive.groups()) }) { items ->
+        a.async({ WhatsApp.mediaItems(w, a.archive) }) { items ->
             val photos = items.filter { !it.video }
             val videos = items.filter { it.video }
             status.text = "תמונות: ${fmtCount(photos.size)} · ${fmtSize(photos.sumOf { it.size })}\n" +

@@ -80,7 +80,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             .setItems(vols.map { it.first }.toTypedArray()) { _, i ->
                 val newRoot = File(vols[i].second, Archive.FOLDER)
                 if (newRoot.path == a.archive.root.path) return@setItems
-                a.async({ a.archive.items().size }) { n ->
+                a.async({ a.archive.items(fresh = true).size }) { n ->
                     if (n > 0) {
                         AlertDialog.Builder(a).setMessage(
                             "אפשר לשנות את המיקום רק כשהארכיון ריק. העברה של ארכיון קיים למקום אחר תגיע בגרסה הבאה."

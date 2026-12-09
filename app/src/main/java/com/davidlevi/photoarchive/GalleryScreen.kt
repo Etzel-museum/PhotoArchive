@@ -19,17 +19,17 @@ interface Library {
     val title: String
     /** Choices for the "source" filter. */
     val sources: List<Src>
-    fun load(): List<MediaItem>
+    /** [fresh]: read every folder from the disk instead of reusing unchanged folders' lists. */
+    fun load(fresh: Boolean = false): List<MediaItem>
 }
 
 /** The archive plus WhatsApp's media shown in place (not moved), so both can be cleaned from one screen. */
 class ArchiveLibrary(private val a: MainActivity) : Library {
     override val title = "התמונות שלי"
     override val sources = listOf(Src.CAMERA, Src.SCREENSHOT, Src.WHATSAPP, Src.OTHER)
-    override fun load(): List<MediaItem> {
-        val groups = a.archive.groups()
-        val wa = WhatsApp.installs().flatMap { WhatsApp.mediaItems(it, groups, Src.WHATSAPP) }
-        return (a.archive.items() + wa).sortedByDescending { it.time }
+    override fun load(fresh: Boolean): List<MediaItem> {
+        val wa = WhatsApp.installs().flatMap { WhatsApp.mediaItems(it, a.archive, Src.WHATSAPP, fresh) }
+        return (a.archive.items(fresh) + wa).sortedByDescending { it.time }
     }
 }
 
@@ -118,6 +118,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
                 setOnClickListener { a.back() }
             })
             addView(a.vbox().apply { addView(title); addView(subtitle) }, lp(0, WRAP, 1f))
+            addView(textButton("סריקה") { load(fresh = true) })
         })
         addView(HorizontalScrollView(a).apply {
             isHorizontalScrollBarEnabled = false
@@ -139,14 +140,16 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         load()
     }
 
-    private fun load() {
-        subtitle.text = "טוען…"
-        a.async({ lib.load() }) { list ->
+    /** [fresh] (the „סריקה“ button): every file is read from the disk again, e.g. before comparing with Google Photos. */
+    private fun load(fresh: Boolean = false) {
+        subtitle.text = if (fresh) "סורק את כל הקבצים…" else "טוען…"
+        a.async({ lib.load(fresh) }) { list ->
             all = list
             loaded = true
             val paths = list.mapTo(HashSet()) { it.file.path }
             selected.keys.retainAll(paths)
             refilter()
+            if (fresh) a.toast("הסריקה הסתיימה: ${fmtCount(list.size)} פריטים")
         }
     }
 
