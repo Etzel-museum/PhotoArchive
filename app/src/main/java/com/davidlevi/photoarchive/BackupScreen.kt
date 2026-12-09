@@ -72,14 +72,15 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         val count = text("סופר…", pal.text2, 14f)
         c.addView(count)
         a.async({
-            val log = Backup.log(a.archive, "pc")
+            val key = cfg.pcDest
             val all = Backup.items(a.archive, cfg)
-            all.size to all.count { log.remote(it.file, it.size) != null }
+            all.size to if (key.isEmpty()) 0 else Backup.log(a.archive, key).let { log -> all.count { log.remote(it.file, it.size) != null } }
         }) { (n, done) ->
             count.text = if (done >= n) "✓ כל ${fmtCount(n)} הפריטים נמצאים במחשב."
             else "במחשב: ${fmtCount(done)} מתוך ${fmtCount(n)} פריטים. חסרים ${fmtCount(n - done)}."
         }
         c.addView(a.button("גיבוי עכשיו", pal, pal.accentFill) { runPc() }, buttonLp())
+        c.addView(a.button("בדיקה שהכול באמת נמצא במחשב", pal) { verifyPc() }, buttonLp())
         c.addView(check("גיבוי אוטומטי (כשהטלפון בטעינה וב-WiFi בבית)", cfg.auto) {
             cfg.auto = it
             AutoWork.schedule(a)
@@ -94,20 +95,49 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         a.job("גיבוי למחשב", {
             p.update("מתחבר למחשב", 0, 0)
             SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
-                if (Backup.checkOwner(t, cfg.name, cfg) == Backup.Owner.OTHER_PHONE) {
+                val owner = Backup.checkOwner(t, cfg.name, cfg)
+                if (owner == Backup.Owner.OTHER_PHONE) {
                     error("במחשב כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר. אפשר לבחור שם אחר ב„שינוי פרטי החיבור“.")
                 }
                 p.update("בודק מה חסר במחשב", 0, 0)
-                val r = Backup.run(a.archive, cfg, t, "pc", { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
+                val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
+                cfg.pcDest = key
+                val r = Backup.run(a.archive, cfg, t, key, { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
                 if (r.left == 0 && r.failed == 0) {
                     cfg.lastPc = System.currentTimeMillis()
                     cfg.lastError = null
                     p.update("מפנה מקום לפי ההגדרה", 0, 0)
-                    Backup.autoDelete(a.archive, cfg, t, r)
+                    Backup.autoDelete(a.archive, cfg, t, key, r)
                 }
                 r
             }
         }, p) { r -> done(r, "למחשב") }
+    }
+
+    /** Asks the PC about every file marked as backed up; what's missing there is copied again next time. */
+    private fun verifyPc() {
+        if (a.busy()) return
+        val p = a.Progress("בודק את הגיבוי במחשב…")
+        a.job("בדיקת הגיבוי", {
+            p.update("מתחבר למחשב", 0, 0)
+            SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
+                val owner = Backup.checkOwner(t, cfg.name, cfg)
+                if (owner == Backup.Owner.OTHER_PHONE) error("במחשב יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
+                val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
+                cfg.pcDest = key
+                Backup.verify(a.archive, key, t, { d, n -> p.update("נבדקו", d, n) }, { p.cancel.get() })
+            }
+        }, p) { missing ->
+            AlertDialog.Builder(a).setTitle("בדיקת הגיבוי")
+                .setMessage(
+                    if (p.cancel.get()) "הבדיקה נעצרה לפני הסוף." + (if (missing > 0) " עד עכשיו חסרו ${fmtCount(missing)} קבצים." else "")
+                    else if (missing == 0) "✓ כל מה שמסומן כ„גובה“ נמצא במחשב."
+                    else "${fmtCount(missing)} קבצים לא נמצאו במחשב (אולי נמחקו שם). הם יועתקו שוב בגיבוי הבא."
+                )
+                .setPositiveButton(if (missing > 0) "גיבוי עכשיו" else "אישור") { _, _ -> if (missing > 0) runPc() }
+                .show()
+            build()
+        }
     }
 
     private fun done(r: Backup.Result, where: String) {
@@ -163,10 +193,12 @@ class BackupScreen(a: MainActivity) : Screen(a) {
             base.mkdirs()
             if (!base.isDirectory) error("אין אפשרות לכתוב לדיסק הזה")
             FileTarget(base, label).use { t ->
-                if (Backup.checkOwner(t, cfg.name, cfg) == Backup.Owner.OTHER_PHONE) {
+                val owner = Backup.checkOwner(t, cfg.name, cfg)
+                if (owner == Backup.Owner.OTHER_PHONE) {
                     error("בדיסק כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
                 }
-                val r = Backup.run(a.archive, cfg, t, "disk", { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
+                val key = Backup.destKey(a.archive, t, cfg.name, owner, "disk")
+                val r = Backup.run(a.archive, cfg, t, key, { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
                 if (r.left == 0 && r.failed == 0) cfg.lastDisk = System.currentTimeMillis()
                 r
             }
@@ -319,10 +351,15 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
         }
         val wait = AlertDialog.Builder(a).setMessage("מתחבר למחשב…").setCancelable(false).show()
         a.async({
-            runCatching { SmbTarget.open(h, s, u, pw).use { Backup.checkOwner(it, n, cfg, takeOver) } }
+            runCatching {
+                SmbTarget.open(h, s, u, pw).use { t ->
+                    val o = Backup.checkOwner(t, n, cfg, takeOver)
+                    o to (if (o == Backup.Owner.OTHER_PHONE) "" else Backup.destKey(a.archive, t, n, o, "pc"))
+                }
+            }
         }) { r ->
             wait.dismiss()
-            val owner = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
+            val (owner, key) = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
             if (owner == Backup.Owner.OTHER_PHONE) {
                 AlertDialog.Builder(a).setTitle("השם כבר תפוס")
                     .setMessage("במחשב כבר יש גיבוי בשם „$n“ מטלפון אחר. זה אתה, בטלפון חדש?")
@@ -335,6 +372,8 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             cfg.share = s
             cfg.user = u
             cfg.password = pw
+            if (key != cfg.pcDest) { cfg.lastPc = 0; cfg.lastError = null }
+            cfg.pcDest = key
             AutoWork.schedule(a)
             a.toast("החיבור למחשב הצליח")
             a.back()

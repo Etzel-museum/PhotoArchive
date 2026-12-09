@@ -88,14 +88,17 @@ object AutoWork {
         if (cfg.pcReady && cfg.auto && !stopped()) {
             try {
                 SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
-                    if (Backup.checkOwner(t, cfg.name, cfg) == Backup.Owner.OTHER_PHONE) {
+                    val owner = Backup.checkOwner(t, cfg.name, cfg)
+                    if (owner == Backup.Owner.OTHER_PHONE) {
                         error("תיקיית הגיבוי „${cfg.name}“ שייכת לטלפון אחר")
                     }
-                    val r = Backup.run(archive, cfg, t, "pc", { _, _ -> }, stopped, deadline)
+                    val key = Backup.destKey(archive, t, cfg.name, owner, "pc")
+                    cfg.pcDest = key
+                    val r = Backup.run(archive, cfg, t, key, { _, _ -> }, stopped, deadline)
                     if (r.left == 0 && r.failed == 0) {
                         cfg.lastPc = System.currentTimeMillis()
                         cfg.lastError = null
-                        Backup.autoDelete(archive, cfg, t, r)
+                        Backup.autoDelete(archive, cfg, t, key, r)
                         gone += r.deletedPaths
                     } else if (r.failed > 0) {
                         cfg.lastError = "${fmtCount(r.failed)} קבצים לא הועתקו"

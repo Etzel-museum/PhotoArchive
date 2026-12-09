@@ -11,8 +11,8 @@ android {
         applicationId = "com.davidlevi.photoarchive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.4.1"
+        versionCode = 9
+        versionName = "0.4.2"
         // The on-device recognition models ship native code; phones only need the ARM builds.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

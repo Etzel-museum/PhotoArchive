@@ -43,6 +43,11 @@ class BackupConfig(ctx: Context) {
         get() = p.getBoolean("includeWa", true)
         set(v) { p.edit().putBoolean("includeWa", v).apply() }
 
+    /** The log key of the PC folder last connected to ([Backup.destKey]); "" until the first connection. */
+    var pcDest: String
+        get() = p.getString("pcDest", "") ?: ""
+        set(v) { p.edit().putString("pcDest", v).apply() }
+
     var lastPc: Long
         get() = p.getLong("lastPc", 0)
         set(v) { p.edit().putLong("lastPc", v).apply() }
@@ -91,7 +96,8 @@ class BackupConfig(ctx: Context) {
 
 /**
  * Which phone files are safely in a backup: phone path -> [size, path in the backup].
- * Kept in the archive (.backup-pc.json / .backup-disk.json), so it survives reinstalling the app.
+ * One per backup folder (.backup-dest-<id>.json, see [Backup.destKey]), kept in the archive so it
+ * survives reinstalling the app.
  */
 class BackupLog(private val file: File) {
     private val map = HashMap<String, Pair<Long, String>>()
@@ -120,6 +126,10 @@ class BackupLog(private val file: File) {
     @Synchronized
     fun forget(f: File) { if (map.remove(f.path) != null) dirty++ }
 
+    /** Every entry: phone path, size, path in the backup. */
+    @Synchronized
+    fun entries(): List<Triple<String, Long, String>> = map.map { (k, v) -> Triple(k, v.first, v.second) }
+
     @Synchronized
     fun save() {
         dirty = 0
@@ -142,6 +152,55 @@ object Backup {
     fun log(archive: Archive, kind: String): BackupLog = synchronized(logs) {
         val f = File(archive.root, ".backup-$kind.json")
         logs.getOrPut(f.path) { BackupLog(f) }
+    }
+
+    /**
+     * Which backup folder this is, as the key of its log. The id lives in the folder itself
+     * (<name>/.meta/.dest-id): a different PC, share or disk is a new folder whose log starts empty,
+     * while a backup folder copied whole to another PC brings its id along and nothing is copied again.
+     * [owner] is what [checkOwner] said; [legacy] is the log name used before ids ("pc"/"disk").
+     */
+    fun destKey(archive: Archive, t: BackupTarget, name: String, owner: Owner, legacy: String): String {
+        val path = "$name/.meta/.dest-id"
+        t.readText(path)?.trim()?.takeIf { it.isNotEmpty() }?.let { return "dest-$it" }
+        val id = UUID.randomUUID().toString()
+        t.mkdirs("$name/.meta")
+        t.writeText(path, id)
+        if (t.readText(path)?.trim() != id) error("אין אפשרות לכתוב בתיקיית הגיבוי")
+        val key = "dest-$id"
+        // A folder this phone already backed up to before ids existed keeps its log.
+        val old = File(archive.root, ".backup-$legacy.json")
+        if (owner == Owner.OK && old.isFile) {
+            synchronized(logs) { logs.remove(old.path) }
+            old.renameTo(File(archive.root, ".backup-$key.json"))
+        }
+        return key
+    }
+
+    /**
+     * Checks that every file the log says is in the backup is really there, with the same size;
+     * forgets the ones that aren't (deleted on the PC, say), so the next backup copies them again.
+     * Returns how many were missing.
+     */
+    fun verify(
+        archive: Archive, key: String, t: BackupTarget,
+        progress: (done: Int, total: Int) -> Unit, cancelled: () -> Boolean
+    ): Int {
+        val log = log(archive, key)
+        val all = log.entries()
+        var missing = 0
+        for ((i, e) in all.withIndex()) {
+            if (cancelled()) break
+            if (i % 20 == 0) progress(i, all.size)
+            val (path, size, remote) = e
+            if (t.size(remote) != size) {
+                log.forget(File(path))
+                missing++
+            }
+        }
+        progress(all.size, all.size)
+        log.save()
+        return missing
     }
 
     class Item(val file: File, val size: Long, val time: Long, val remote: String, val media: MediaItem?)
@@ -271,7 +330,7 @@ object Backup {
      * Deletes from the phone what [cfg] asks for – only files that are in the PC backup with the
      * same size, checked on the PC right now. Never touches anything that wasn't backed up.
      */
-    fun autoDelete(archive: Archive, cfg: BackupConfig, t: BackupTarget, r: Result) {
+    fun autoDelete(archive: Archive, cfg: BackupConfig, t: BackupTarget, key: String, r: Result) {
         val mode = cfg.deleteMode
         if (mode == 0) return
         val cutoff = System.currentTimeMillis() - cfg.deleteDays * 86_400_000L
@@ -286,7 +345,7 @@ object Backup {
                 else -> true
             }
             if (!wanted) return@mapNotNull null
-            backedUp(archive, "pc", it.file, it.size)?.let { b -> Triple(it, m, b) }
+            backedUp(archive, key, it.file, it.size)?.let { b -> Triple(it, m, b) }
         }
         for ((it, m, b) in chosen) {
             val (remote, size) = b

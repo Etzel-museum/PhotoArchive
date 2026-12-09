@@ -178,10 +178,12 @@ class GalleryScreen(
     /** Content kinds and "backed up" for each item; true if any changed. */
     private fun applyMarks(list: List<MediaItem>): Boolean {
         val c = a.archive.content
+        // "Backed up" means: in the PC folder last connected to.
+        val key = BackupConfig(a).pcDest
         var changed = false
         for (m in list) {
             val k = c.kinds(m)
-            val b = Backup.backedUp(a.archive, "pc", m.file, m.size) != null
+            val b = key.isNotEmpty() && Backup.backedUp(a.archive, key, m.file, m.size) != null
             if (k != m.kinds || b != m.backedUp) changed = true
             m.kinds = k
             m.backedUp = b
