@@ -82,6 +82,64 @@ object WhatsApp {
         return out
     }
 
+    /** Space always left free on the phone when copying into the archive. */
+    private const val RESERVE = 500L * 1024 * 1024
+
+    /** Which WhatsApp files already have their copy in the archive: WhatsApp path -> [size, archive path]. */
+    fun copyLog(archive: Archive) = Backup.log(archive, "wa")
+
+    /** WhatsApp files (of [groups], or all if null) that don't have a copy in the archive yet. */
+    fun notCopied(w: WaApp, archive: Archive, groups: Set<String>?, fresh: Boolean = true): List<MediaItem> {
+        val log = copyLog(archive)
+        return mediaItems(w, archive, fresh = fresh).filter {
+            (groups == null || it.group in groups) && log.remote(it.file, it.size) == null
+        }
+    }
+
+    class CopyResult {
+        var copied = 0
+        var bytes = 0L
+        var already = 0
+        var failed = 0
+        var left = 0
+        var noSpace = false
+    }
+
+    /**
+     * Copies WhatsApp's photos/videos (of [groups], or all) into the archive; WhatsApp keeps its own.
+     * Each copy is read back and compared. Files whose photo is already archived just get recorded.
+     * Stops at [deadline], when [cancelled], or before the phone's free space drops under 500 MB.
+     */
+    fun copyToArchive(
+        w: WaApp,
+        archive: Archive,
+        groups: Set<String>?,
+        progress: (done: Int, total: Int) -> Unit,
+        cancelled: () -> Boolean,
+        deadline: Long = Long.MAX_VALUE
+    ): CopyResult {
+        val r = CopyResult()
+        val todo = notCopied(w, archive, groups)
+        if (todo.isEmpty()) return r
+        archive.ensure()
+        val log = copyLog(archive)
+        val dups = archive.dupIndex()
+        for ((i, m) in todo.withIndex()) {
+            if (cancelled() || System.currentTimeMillis() > deadline) { r.left = todo.size - i; break }
+            if (archive.root.usableSpace < m.size + RESERVE) { r.noSpace = true; r.left = todo.size - i; break }
+            if (i % 5 == 0) progress(i, todo.size)
+            if (!m.file.exists()) continue
+            val got = archive.copyIn(m.file, m.time, m.src, dups)
+            if (got == null) { r.failed++; continue }
+            log.put(m.file, m.size, archive.rel(got.first))
+            if (got.second) { r.copied++; r.bytes += m.size } else r.already++
+        }
+        progress(todo.size, todo.size)
+        log.save()
+        archive.saveIndex()
+        return r
+    }
+
     /**
      * WhatsApp files that have an copy of the same photo in the archive (e.g. imported from Google Photos).
      * Read from the disk, not the folder cache: what it finds is offered for deletion.

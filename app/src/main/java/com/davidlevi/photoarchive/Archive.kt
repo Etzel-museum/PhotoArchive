@@ -179,6 +179,25 @@ class Archive(ctx: Context) {
         return Added.MOVED
     }
 
+    /**
+     * Copies [f] into YYYY/MM of [time] and leaves [f] where it is (WhatsApp's chats need their files).
+     * Returns the archived file and whether it was copied now (false: the same photo was already archived),
+     * or null if the copy failed. The caller saves the index when done.
+     */
+    fun copyIn(f: File, time: Long, src: Src, dups: DupIndex): Pair<File, Boolean>? {
+        dups.find(f)?.let { return it to false }
+        val len = f.length()
+        val dir = dirFor(time)
+        dir.mkdirs()
+        val dest = freeName(dir, f.name)
+        val ok = try { copyVerified(f, dest) } catch (e: Exception) { false }
+        if (!ok) { dest.delete(); return null }
+        dest.setLastModified(time)
+        synchronized(this) { index[rel(dest)] = Entry(time, src) }
+        dups.put(dest, len)
+        return dest to true
+    }
+
     @Synchronized
     private fun markGoogle(f: File) {
         if (!f.path.startsWith(root.path + "/")) return

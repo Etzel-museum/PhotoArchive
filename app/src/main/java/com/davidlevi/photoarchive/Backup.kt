@@ -61,6 +61,14 @@ class BackupConfig(ctx: Context) {
         get() = p.getStringSet("collectFolders", emptySet()) ?: emptySet()
         set(v) { p.edit().putStringSet("collectFolders", v).apply() }
 
+    /** Copy WhatsApp's photos/videos into the archive by itself: 0 off, 1 chosen groups, 2 all. */
+    var waCopyMode: Int
+        get() = p.getInt("waCopyMode", 0)
+        set(v) { p.edit().putInt("waCopyMode", v).apply() }
+    var waCopyGroups: Set<String>
+        get() = p.getStringSet("waCopyGroups", emptySet()) ?: emptySet()
+        set(v) { p.edit().putStringSet("waCopyGroups", v).apply() }
+
     /** Delete from the phone what is safely on the PC: 0 off, 1 chosen WhatsApp groups, 2 all of WhatsApp, 3 everything. */
     var deleteMode: Int
         get() = p.getInt("deleteMode", 0)
@@ -214,7 +222,7 @@ object Backup {
         progress(todo.size, todo.size)
         log.save()
         // The archive's own records (dates, groups, content), so a restore has them too.
-        for (meta in listOf(".index.json", ".wa-groups.json", ".content.json", ".takeout.json")) {
+        for (meta in listOf(".index.json", ".wa-groups.json", ".content.json", ".takeout.json", ".backup-wa.json")) {
             val f = File(archive.root, meta)
             if (f.isFile) runCatching { t.mkdirs("$name/.meta"); t.writeText("$name/.meta/$meta", f.readText()) }
         }

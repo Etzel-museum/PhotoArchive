@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * The automatic run, a few times a day while the phone is charging (and on WiFi when it backs up):
- * collect new photos into the archive, then back up to the PC, then – only if turned on – delete
+ * collect new photos into the archive, copy WhatsApp's into it, then back up to the PC, then – only if turned on – delete
  * from the phone what is safely on the PC.
  */
 class AutoWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
@@ -42,7 +42,7 @@ object AutoWork {
         val cfg = BackupConfig(ctx)
         val pc = cfg.pcReady && cfg.auto
         val wm = WorkManager.getInstance(ctx)
-        if (!pc && !cfg.autoCollect) {
+        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0) {
             wm.cancelUniqueWork(NAME)
             return
         }
@@ -71,6 +71,17 @@ object AutoWork {
                     stopped() || System.currentTimeMillis() > deadline
                 })
                 gone += r.oldPaths
+            }
+        }
+
+        // Before the PC backup, so the new copies reach the PC in the same run.
+        if (cfg.waCopyMode > 0) runCatching {
+            val groups = if (cfg.waCopyMode == 1) cfg.waCopyGroups else null
+            if (groups == null || groups.isNotEmpty()) for (w in WhatsApp.installs()) {
+                if (stopped() || System.currentTimeMillis() > deadline) break
+                WhatsApp.copyToArchive(w, archive, groups, { _, _ -> }, {
+                    stopped() || System.currentTimeMillis() > deadline
+                }, deadline)
             }
         }
 

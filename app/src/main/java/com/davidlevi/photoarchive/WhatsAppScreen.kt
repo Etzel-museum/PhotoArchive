@@ -2,6 +2,7 @@ package com.davidlevi.photoarchive
 
 import android.app.AlertDialog
 import android.view.View
+import android.widget.CheckBox
 import android.widget.LinearLayout
 
 /**
@@ -11,6 +12,7 @@ import android.widget.LinearLayout
 class WhatsAppScreen(a: MainActivity) : Screen(a) {
     override val view: View
     private val body: LinearLayout
+    private val cfg = BackupConfig(a)
 
     init {
         val (v, b) = a.page("וואטסאפ")
@@ -46,7 +48,121 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
             })
             backupCard(w)
             mediaCard(w)
+            copyCard(w)
         }
+        autoCopyCard()
+    }
+
+    /** A copy in the archive: WhatsApp keeps its files, so the chats stay whole, and deleting a chat loses nothing. */
+    private fun copyCard(w: WaApp) {
+        val c = card("עותק בארכיון")
+        c.addView(text(
+            "התמונות והסרטונים נשארים בוואטסאפ, ועותק שלהם נשמר בארכיון – כך הם לא הולכים לאיבוד " +
+                "גם אם מוחקים צ'אט, קבוצה או את וואטסאפ. כל קובץ שמועתק תופס מקום פעמיים בטלפון."
+        ))
+        val status = text("סופר…", pal.text)
+        c.addView(status)
+        a.async({ WhatsApp.mediaItems(w, a.archive) to WhatsApp.notCopied(w, a.archive, null, fresh = false) }) { (all, left) ->
+            status.text = if (left.isEmpty()) "כל ${fmtCount(all.size)} הקבצים כבר שמורים בארכיון ✓"
+            else "שמורים בארכיון: ${fmtCount(all.size - left.size)} מתוך ${fmtCount(all.size)}\n" +
+                "עוד לא: ${fmtCount(left.size)} · ${fmtSize(left.sumOf { it.size })}"
+        }
+        c.addView(a.button("העתקה לארכיון", pal, pal.accentFill) {
+            if (a.busy()) return@button
+            pickScope("מה להעתיק לארכיון?", {}) { groups -> confirmCopy(w, groups) }
+        }, buttonLp())
+    }
+
+    /** All of WhatsApp (null) or chosen tagged groups. Without tagged groups it is simply all. */
+    private fun pickScope(title: String, onCancel: () -> Unit, onPick: (Set<String>?) -> Unit) {
+        val names = a.archive.groups().values.toSortedSet().toList()
+        if (names.isEmpty()) { onPick(null); return }
+        AlertDialog.Builder(a).setTitle(title)
+            .setItems(arrayOf("כל התמונות והסרטונים", "רק קבוצות מסוימות…")) { _, i ->
+                if (i == 0) { onPick(null); return@setItems }
+                val checked = BooleanArray(names.size)
+                AlertDialog.Builder(a).setTitle("אילו קבוצות?")
+                    .setMultiChoiceItems(names.toTypedArray(), checked) { _, j, on -> checked[j] = on }
+                    .setPositiveButton("אישור") { _, _ ->
+                        val chosen = names.filterIndexed { j, _ -> checked[j] }.toSet()
+                        if (chosen.isEmpty()) onCancel() else onPick(chosen)
+                    }
+                    .setNegativeButton("ביטול") { _, _ -> onCancel() }
+                    .setOnCancelListener { onCancel() }
+                    .show()
+            }
+            .setOnCancelListener { onCancel() }
+            .show()
+    }
+
+    private fun confirmCopy(w: WaApp, groups: Set<String>?) {
+        a.async({ WhatsApp.notCopied(w, a.archive, groups) }) { todo ->
+            if (todo.isEmpty()) {
+                AlertDialog.Builder(a).setMessage("הכול כבר שמור בארכיון ✓").setPositiveButton("אישור", null).show()
+                return@async
+            }
+            val bytes = todo.sumOf { it.size }
+            val free = a.archive.root.usableSpace
+            var msg = "להעתיק ${fmtCount(todo.size)} תמונות וסרטונים (${fmtSize(bytes)}) לארכיון?\n" +
+                "בוואטסאפ שום דבר לא משתנה.\n\nפנוי בטלפון: ${fmtSize(free)}"
+            if (bytes + 500L * 1024 * 1024 > free) msg += "\n\n⚠ אין מספיק מקום לכולם. ההעתקה תיעצר כשיישארו 500MB פנויים."
+            AlertDialog.Builder(a).setTitle("העתקה לארכיון").setMessage(msg)
+                .setPositiveButton("העתקה") { _, _ -> runCopy(w, groups) }
+                .setNegativeButton("ביטול", null).show()
+        }
+    }
+
+    private fun runCopy(w: WaApp, groups: Set<String>?) {
+        if (a.busy()) return
+        val p = a.Progress("מעתיק לארכיון…")
+        a.job("העתקה לארכיון", {
+            WhatsApp.copyToArchive(w, a.archive, groups, { d, t -> p.update("הועתקו", d, t) }, { p.cancel.get() })
+        }, p) { r ->
+            val lines = mutableListOf("הועתקו לארכיון: ${fmtCount(r.copied)} (${fmtSize(r.bytes)})")
+            if (r.already > 0) lines += "כבר היו בארכיון: ${fmtCount(r.already)}"
+            if (r.failed > 0) lines += "לא הצליחו: ${fmtCount(r.failed)}"
+            if (r.noSpace) lines += "\nההעתקה נעצרה כי המקום בטלפון כמעט נגמר."
+            else if (r.left > 0) lines += "\nההעתקה נעצרה לפני הסוף. בפעם הבאה היא תמשיך מאותה נקודה."
+            AlertDialog.Builder(a).setTitle("סיום").setMessage(lines.joinToString("\n"))
+                .setPositiveButton("אישור", null).show()
+            build()
+        }
+    }
+
+    private fun autoCopyCard() {
+        val c = card("העתקה אוטומטית לארכיון")
+        val info = text("")
+        val box = CheckBox(a).apply {
+            text = "להעתיק לבד תמונות וסרטונים חדשים מוואטסאפ"
+            textSize = 16f
+            setTextColor(pal.text)
+            isChecked = cfg.waCopyMode > 0
+        }
+        fun refresh() {
+            info.text = when (cfg.waCopyMode) {
+                0 -> "כבוי."
+                1 -> "פעיל לקבוצות: ${cfg.waCopyGroups.sorted().joinToString(", ")}."
+                else -> "פעיל לכל התמונות והסרטונים."
+            } + if (cfg.waCopyMode > 0) " פועל כמה פעמים ביום, כשהטלפון בטעינה. " +
+                "את ההעתקה הראשונה (הגדולה) עדיף לעשות בכפתור „העתקה לארכיון“." else ""
+        }
+        box.setOnCheckedChangeListener { _, on ->
+            if (!on) {
+                cfg.waCopyMode = 0
+                AutoWork.schedule(a)
+                refresh()
+                return@setOnCheckedChangeListener
+            }
+            pickScope("מה להעתיק אוטומטית?", { box.isChecked = false }) { groups ->
+                cfg.waCopyGroups = groups ?: emptySet()
+                cfg.waCopyMode = if (groups == null) 2 else 1
+                AutoWork.schedule(a)
+                refresh()
+            }
+        }
+        c.addView(box)
+        c.addView(info)
+        refresh()
     }
 
     private fun backupCard(w: WaApp) {
