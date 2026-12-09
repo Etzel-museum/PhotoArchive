@@ -146,14 +146,37 @@ object Backup {
 
     class Item(val file: File, val size: Long, val time: Long, val remote: String, val media: MediaItem?)
 
-    /** Everything to back up: the archive, WhatsApp's photos/videos, the chat-backup copies. */
-    fun items(archive: Archive, cfg: BackupConfig): List<Item> {
+    /** For a WhatsApp file that was copied into the archive: that copy, if it is still there. */
+    fun archiveCopy(archive: Archive, f: File, size: Long): File? =
+        WhatsApp.copyLog(archive).remote(f, size)?.let { File(archive.root, it) }?.takeIf { it.isFile }
+
+    /**
+     * Where [f] is in the [kind] backup and the size it has there – the file itself, or for a WhatsApp
+     * file its archive copy (which is what gets backed up); null if not backed up.
+     */
+    fun backedUp(archive: Archive, kind: String, f: File, size: Long): Pair<String, Long>? {
+        val log = log(archive, kind)
+        log.remote(f, size)?.let { return it to size }
+        val copy = archiveCopy(archive, f, size) ?: return null
+        val cs = copy.length()
+        return log.remote(copy, cs)?.let { it to cs }
+    }
+
+    /**
+     * Everything to back up: the archive, WhatsApp's photos/videos, the chat-backup copies.
+     * A WhatsApp file that has its copy in the archive is backed up only once, as that copy;
+     * [withCopied] lists it too (for deleting from the phone).
+     */
+    fun items(archive: Archive, cfg: BackupConfig, withCopied: Boolean = false): List<Item> {
         val out = ArrayList<Item>()
         for (m in archive.items(fresh = true)) out += Item(m.file, m.size, m.time, "ארכיון/" + archive.rel(m.file), m)
-        if (cfg.includeWa) for (w in WhatsApp.installs()) {
+        if (cfg.includeWa || withCopied) for (w in WhatsApp.installs()) {
             val media = File(w.root, "Media")
             for (m in WhatsApp.mediaItems(w, archive, fresh = true)) {
-                out += Item(m.file, m.size, m.time, "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/"), m)
+                val copied = archiveCopy(archive, m.file, m.size) != null
+                if (if (copied) withCopied else cfg.includeWa) {
+                    out += Item(m.file, m.size, m.time, "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/"), m)
+                }
             }
         }
         archive.waBackupDir.walkTopDown().filter { it.isFile }.forEach { f ->
@@ -251,20 +274,23 @@ object Backup {
     fun autoDelete(archive: Archive, cfg: BackupConfig, t: BackupTarget, r: Result) {
         val mode = cfg.deleteMode
         if (mode == 0) return
-        val log = log(archive, "pc")
         val cutoff = System.currentTimeMillis() - cfg.deleteDays * 86_400_000L
         val groups = cfg.deleteGroups
-        for (it in items(archive, cfg)) {
-            val m = it.media ?: continue
-            if (m.time > cutoff) continue
+        // Found before deleting anything: a WhatsApp file counts as backed up through its archive copy.
+        val chosen = items(archive, cfg, withCopied = true).mapNotNull {
+            val m = it.media ?: return@mapNotNull null
+            if (m.time > cutoff) return@mapNotNull null
             val wanted = when (mode) {
                 1 -> m.inPlace && m.group != null && m.group in groups
                 2 -> m.inPlace
                 else -> true
             }
-            if (!wanted) continue
-            val remote = log.remote(it.file, it.size) ?: continue
-            if (runCatching { t.size(remote) }.getOrDefault(-1L) != it.size) continue
+            if (!wanted) return@mapNotNull null
+            backedUp(archive, "pc", it.file, it.size)?.let { b -> Triple(it, m, b) }
+        }
+        for ((it, m, b) in chosen) {
+            val (remote, size) = b
+            if (runCatching { t.size(remote) }.getOrDefault(-1L) != size) continue
             if (it.file.delete()) {
                 if (!m.inPlace) archive.forget(it.file)
                 r.deleted++

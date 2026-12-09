@@ -178,11 +178,10 @@ class GalleryScreen(
     /** Content kinds and "backed up" for each item; true if any changed. */
     private fun applyMarks(list: List<MediaItem>): Boolean {
         val c = a.archive.content
-        val log = Backup.log(a.archive, "pc")
         var changed = false
         for (m in list) {
             val k = c.kinds(m)
-            val b = log.remote(m.file, m.size) != null
+            val b = Backup.backedUp(a.archive, "pc", m.file, m.size) != null
             if (k != m.kinds || b != m.backedUp) changed = true
             m.kinds = k
             m.backedUp = b
