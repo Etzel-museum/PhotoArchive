@@ -150,7 +150,7 @@ object Takeout {
         }
         r.dated += fixUndated(archive, st)
 
-        val sizes = archive.sizeIndex()
+        val dups = archive.dupIndex()
         val tmp = File(archive.root, ".import")
         tmp.deleteRecursively()
         tmp.mkdirs()
@@ -185,10 +185,9 @@ object Takeout {
                     val exif = if (Media.isVideo(t)) null else Media.exifTime(t)
                     val meta = st.lookup(e.name)
                     val time = exif ?: meta ?: Media.knownTime(t)
-                    if (exif == null && meta != null) Media.writeExifTime(t, meta)
                     val len = t.length()
                     val fallback = if (e.time > 0) e.time else System.currentTimeMillis()
-                    val added = archive.add(t, time ?: fallback, Media.sourceByName(name), sizes, google = true) { dest ->
+                    val added = archive.add(t, time ?: fallback, Media.sourceByName(name), dups, google = true) { dest ->
                         if (time == null) st.undated[archive.rel(dest)] = e.name
                     }
                     when (added) {
@@ -277,8 +276,6 @@ object Takeout {
             val t = st.lookup(entry) ?: continue
             st.undated.remove(rel)
             val f = archive.setTime(rel, t) ?: continue
-            Media.writeExifTime(f, t)
-            f.parentFile?.let { archive.dirCache.forget(it) } // rewritten in place: its size changed
             n++
         }
         return n

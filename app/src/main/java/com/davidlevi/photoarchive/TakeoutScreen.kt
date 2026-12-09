@@ -126,6 +126,7 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun runImport(parts: List<Takeout.Part>) {
+        if (a.busy()) return
         val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal)
         val text = a.label("מתחיל…", 15f, pal.text)
         val cancel = AtomicBoolean(false)
@@ -140,7 +141,7 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
             .setNegativeButton("עצירה") { _, _ -> cancel.set(true) }
             .show()
         a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        a.async({
+        a.job("ייבוא מגוגל", {
             Takeout.import(a.archive, parts, { what, done, total ->
                 a.post {
                     bar.isIndeterminate = total == 0

@@ -15,6 +15,11 @@
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
 
+    <!-- The app does not use the internet. The recognition library (ML Kit) adds these to send Google
+         usage statistics (never photos); removing them, and its reporting backend below, keeps everything offline. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+
     <!-- So "open WhatsApp" can find the app on Android 11+. -->
     <queries>
         <package android:name="com.whatsapp" />
@@ -59,6 +64,11 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- ML Kit's usage-statistics uploader: without its backend list nothing is ever sent. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
 
         <!-- Hands archive files to other apps (share, video player). -->
         <provider

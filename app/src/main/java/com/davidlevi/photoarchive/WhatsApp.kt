@@ -83,14 +83,12 @@ object WhatsApp {
     }
 
     /**
-     * WhatsApp files that have an identical copy in the archive (e.g. imported from Google Photos).
+     * WhatsApp files that have an copy of the same photo in the archive (e.g. imported from Google Photos).
      * Read from the disk, not the folder cache: what it finds is offered for deletion.
      */
     fun archivedCopies(w: WaApp, archive: Archive): List<MediaItem> {
-        val sizes = archive.sizeIndex()
-        return mediaItems(w, archive, fresh = true).filter { m ->
-            sizes[m.size]?.any { sameContent(it, m.file) } == true
-        }
+        val dups = archive.dupIndex()
+        return mediaItems(w, archive, fresh = true).filter { dups.find(it.file) != null }
     }
 }
 

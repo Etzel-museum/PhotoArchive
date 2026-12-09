@@ -27,6 +27,14 @@ fun Context.hasStorageAccess(): Boolean =
     if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
     else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
+/**
+ * The heavy job running now (moving to the archive, importing, copying a backup), or null.
+ * Only one runs at a time, so two of them never move or copy the same files at once.
+ */
+object Jobs {
+    val current = java.util.concurrent.atomic.AtomicReference<String?>(null)
+}
+
 /** A full-screen page; MainActivity keeps them on a back stack. */
 abstract class Screen(val a: MainActivity) {
     val pal: Palette get() = a.pal
@@ -138,6 +146,20 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** True (after telling the user) if another heavy job is running; check before showing its dialog. */
+    fun busy(): Boolean {
+        val j = Jobs.current.get() ?: return false
+        toast("כבר מתבצעת פעולה: $j. אפשר לנסות שוב כשהיא תסתיים.")
+        return true
+    }
+
+    /** Like [async] for a heavy job; refused (returns false) while another one runs. */
+    fun <T> job(name: String, work: () -> T, done: (T) -> Unit): Boolean {
+        if (!Jobs.current.compareAndSet(null, name)) return !busy()
+        async({ try { work() } finally { Jobs.current.set(null) } }, done)
+        return true
+    }
+
     fun post(r: () -> Unit) {
         ui.post { r() }
     }
@@ -214,7 +236,7 @@ class PermissionScreen(a: MainActivity) : Screen(a) {
         view = v
         body.addView(a.label(
             "כדי לסדר את התמונות והסרטונים, האפליקציה צריכה גישה לקבצים בטלפון.\n\n" +
-                "שום דבר לא נשלח לאינטרנט – הכול נשאר בטלפון.\n\n" +
+                "לאפליקציה אין גישה לאינטרנט – שום דבר לא נשלח, הכול נשאר בטלפון.\n\n" +
                 "במסך שייפתח, הדליקו את „גישה לכל הקבצים“ (או „אפשר ניהול של כל הקבצים“) וחזרו לכאן.",
             18f, pal.text
         ))

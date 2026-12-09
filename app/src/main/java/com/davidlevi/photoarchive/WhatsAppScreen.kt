@@ -85,8 +85,9 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
                 "\n" + (if (copy == null) "עדיין לא נשמר עותק בארכיון." else "עותק אחרון בארכיון: ${copy.name}")
             if (latest == null) return@async
             c.addView(a.button("שמירת עותק בארכיון", pal, pal.accentFill) {
+                if (a.busy()) return@button
                 status.text = "מעתיק…"
-                a.async({ WhatsApp.copyBackup(w, a.archive) }) {
+                a.job("העתקת גיבוי וואטסאפ", { WhatsApp.copyBackup(w, a.archive) }) {
                     a.toast("העותק נשמר")
                     build()
                 }

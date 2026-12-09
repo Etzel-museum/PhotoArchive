@@ -48,7 +48,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             addView(a.button("שינוי מיקום", pal) { changeLocation() }, lp(MATCH, WRAP).apply { topMargin = a.dpi(10) })
         }
 
-        section("סריקת הטלפון").apply {
+        section("איסוף מהטלפון").apply {
             addView(a.label(
                 if (a.archive.keepDays == 0) "להעביר הכול לארכיון"
                 else "להשאיר בגלריה את מה שצולם ${keepLabel(a.archive.keepDays)}",

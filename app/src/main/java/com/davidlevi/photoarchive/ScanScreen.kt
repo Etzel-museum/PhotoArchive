@@ -95,6 +95,7 @@ class ScanScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun runMove(chosen: List<Scanner.Folder>) {
+        if (a.busy()) return
         val total = chosen.sumOf { it.files.size }
         val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = total }
         val text = a.label("מתחיל…", 15f, pal.text)
@@ -110,7 +111,7 @@ class ScanScreen(a: MainActivity) : Screen(a) {
             .setNegativeButton("עצירה") { _, _ -> cancel.set(true) }
             .show()
         a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        a.async({
+        a.job("העברה לארכיון", {
             Scanner.move(a.archive, chosen, a.archive.keepDays, { done, all ->
                 a.post {
                     bar.progress = done

@@ -117,16 +117,39 @@ class Archive(ctx: Context) {
     }
 
     /**
-     * File size -> archive files of that size; used to spot files that are already archived.
+     * Every archived file, for spotting files that are already archived.
      * Always read from the disk: it decides what counts as a duplicate.
      */
-    fun sizeIndex(): MutableMap<Long, MutableList<File>> =
-        items(fresh = true).groupByTo(HashMap<Long, MutableList<File>>(), { it.size }, { it.file })
+    fun dupIndex(): DupIndex = DupIndex().apply { for (m in items(fresh = true)) put(m.file, m.size) }
+
+    /**
+     * Archived files by size (exact copies) and by name (the same JPEG whose date block differs,
+     * e.g. a Google Photos copy of a WhatsApp photo). [find] always compares the contents.
+     */
+    class DupIndex {
+        private val bySize = HashMap<Long, MutableList<File>>()
+        private val byName = HashMap<String, MutableList<File>>()
+
+        fun put(f: File, size: Long = f.length()) {
+            bySize.getOrPut(size) { mutableListOf() } += f
+            if (Media.isJpeg(f)) byName.getOrPut(key(f.name)) { mutableListOf() } += f
+        }
+
+        /** An archived file with the same photo as [f], or null. */
+        fun find(f: File): File? {
+            val len = f.length()
+            bySize[len]?.firstOrNull { sameContent(it, f) }?.let { return it }
+            if (!Media.isJpeg(f)) return null
+            return byName[key(f.name)]?.firstOrNull { it.length() != len && samePicture(it, f) }
+        }
+
+        private fun key(name: String) = name.replace(COPY_NO, "").lowercase()
+    }
 
     enum class Added { MOVED, DUPLICATE, FAILED }
 
     /**
-     * Moves [f] into YYYY/MM of [time]. If an identical file is already archived,
+     * Moves [f] into YYYY/MM of [time]. If the same photo is already archived,
      * [f] is just deleted (DUPLICATE). With [google], the archived file is marked as having come
      * from Google Photos, also when it was a duplicate. The caller saves the index when done.
      */
@@ -134,24 +157,24 @@ class Archive(ctx: Context) {
         f: File,
         time: Long,
         src: Src,
-        sizes: MutableMap<Long, MutableList<File>>,
+        dups: DupIndex,
         google: Boolean = false,
         onMoved: (File) -> Unit = {}
     ): Added {
         val len = f.length()
-        sizes[len]?.forEach { old ->
-            if (sameContent(old, f)) {
-                if (!f.delete()) return Added.FAILED
-                if (google) markGoogle(old)
-                return Added.DUPLICATE
-            }
+        dups.find(f)?.let { old ->
+            if (!f.delete()) return Added.FAILED
+            if (google) markGoogle(old)
+            return Added.DUPLICATE
         }
         val dir = dirFor(time)
         dir.mkdirs()
         val dest = freeName(dir, f.name)
         if (!moveFile(f, dest)) return Added.FAILED
+        // The file's own date shows the taken date to other apps (e.g. on the PC); its contents are never changed.
+        dest.setLastModified(time)
         synchronized(this) { index[rel(dest)] = Entry(time, src, google) }
-        sizes.getOrPut(len) { mutableListOf() } += dest
+        dups.put(dest, len)
         onMoved(dest)
         return Added.MOVED
     }
@@ -201,6 +224,7 @@ class Archive(ctx: Context) {
             dest = freeName(dir, f.name)
             if (!f.renameTo(dest)) dest = f
         }
+        dest.setLastModified(time)
         index.remove(relPath)
         index[rel(dest)] = Entry(time, old?.src ?: Media.sourceOf(f), old?.google == true)
         return dest

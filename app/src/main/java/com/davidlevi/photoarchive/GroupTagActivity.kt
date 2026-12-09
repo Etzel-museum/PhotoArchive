@@ -113,7 +113,7 @@ class GroupTagActivity : Activity() {
                                     val e = z.nextEntry ?: break
                                     names += waNames(e.name)
                                     if (e.name.endsWith(".txt", ignoreCase = true)) {
-                                        names += waNames(z.readBytes().toString(Charsets.UTF_8))
+                                        names += waNames(readCapped(z))
                                     }
                                 }
                             }
@@ -123,7 +123,7 @@ class GroupTagActivity : Activity() {
                 name.endsWith(".txt", ignoreCase = true) -> {
                     guess = guess ?: chatName(name)
                     runCatching {
-                        contentResolver.openInputStream(u)?.use { names += waNames(it.readBytes().toString(Charsets.UTF_8)) }
+                        contentResolver.openInputStream(u)?.use { names += waNames(readCapped(it)) }
                     }
                 }
             }
@@ -137,6 +137,18 @@ class GroupTagActivity : Activity() {
             "^(?:WhatsApp Chat(?: with|\\s*-)?|צ['׳]אט (?:ב-?)?WhatsApp(?: עם)?|WhatsApp צ['׳]אט(?: עם)?)\\s*",
             RegexOption.IGNORE_CASE
         )
+
+        /** A chat text, at most [max] bytes (a 30 MB chat is already years of messages); guards against huge or bogus shares. */
+        fun readCapped(s: java.io.InputStream, max: Int = 32 shl 20): String {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(1 shl 16)
+            while (out.size() < max) {
+                val n = s.read(buf, 0, minOf(buf.size, max - out.size()))
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
 
         fun waNames(text: String): Set<String> = waFile.findAll(text).map { it.value }.toSet()
 

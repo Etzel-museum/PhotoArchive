@@ -3,7 +3,9 @@ package com.davidlevi.photoarchive
 import android.media.MediaMetadataRetriever
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
+import java.io.BufferedInputStream
 import java.io.InputStream
+import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -49,6 +51,7 @@ object Media {
 
     fun isMedia(f: File): Boolean = f.extension.lowercase().let { it in IMAGE_EXT || it in VIDEO_EXT }
     fun isVideo(f: File): Boolean = f.extension.lowercase() in VIDEO_EXT
+    fun isJpeg(f: File): Boolean = f.extension.lowercase().let { it == "jpg" || it == "jpeg" }
 
     // IMG_20190312_101530.jpg, IMG-20190312-WA0012.jpg, Screenshot_2019-03-12-10-15-30.png, 20190312T101530.000Z …
     private val nameDate = Regex(
@@ -110,18 +113,6 @@ object Media {
     /** [knownTime], else the file's modification time. */
     fun takenTime(f: File): Long = knownTime(f) ?: f.lastModified()
 
-    /** Writes the taken date into a JPEG that has none (e.g. a downloaded image), so other apps see it too. */
-    fun writeExifTime(f: File, t: Long) {
-        if (f.extension.lowercase() !in setOf("jpg", "jpeg")) return
-        runCatching {
-            val e = ExifInterface(f)
-            val s = zoned(t).toLocalDateTime().format(exifFormat)
-            e.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, s)
-            e.setAttribute(ExifInterface.TAG_DATETIME, s)
-            e.saveAttributes()
-        }
-    }
-
     private val cameraName = Regex("^(IMG|VID|PXL|DSC|DSCN|MVIMG|PANO|BURST|MOV)[_-]?\\d", RegexOption.IGNORE_CASE)
 
     /** Source of a file from Google Photos, judged by its name only. */
@@ -156,10 +147,11 @@ fun moveFile(src: File, dest: File): Boolean {
     }
 }
 
-/** Copies and checks that the whole file arrived. Keeps the modification time. */
+/** Copies and checks, byte for byte, that the whole file arrived. Keeps the modification time. */
 fun copyVerified(src: File, dest: File): Boolean {
     src.inputStream().use { i -> dest.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
-    if (dest.length() != src.length()) {
+    // Read the copy back and compare every byte: the original may be deleted next.
+    if (!sameContent(src, dest)) {
         dest.delete()
         return false
     }
@@ -213,4 +205,60 @@ fun freeName(dir: File, name: String): File {
         if (!f.exists()) return f
         i++
     }
+}
+
+/**
+ * SHA-256 of a JPEG's picture without its APPn/comment segments (EXIF, XMP…), so the same photo
+ * still matches after a date was written into one copy. Null if the file is not a readable JPEG.
+ */
+fun jpegImageHash(f: File): ByteArray? {
+    try {
+        BufferedInputStream(f.inputStream(), 1 shl 16).use { s ->
+            if (s.read() != 0xFF || s.read() != 0xD8) return null
+            val md = MessageDigest.getInstance("SHA-256")
+            while (true) {
+                if (s.read() != 0xFF) return null
+                var m = s.read()
+                while (m == 0xFF) m = s.read() // fill bytes
+                if (m < 0) return null
+                if (m == 0xD9) break // end of image
+                if (m == 0x01 || m in 0xD0..0xD7) { // markers without a length
+                    md.update(0xFF.toByte()); md.update(m.toByte())
+                    continue
+                }
+                val hi = s.read()
+                val lo = s.read()
+                if (lo < 0) return null
+                val len = (hi shl 8) or lo
+                if (len < 2) return null
+                val data = ByteArray(len - 2)
+                if (readFull(s, data) != data.size) return null
+                if (m !in 0xE0..0xEF && m != 0xFE) {
+                    md.update(0xFF.toByte()); md.update(m.toByte()); md.update(hi.toByte()); md.update(lo.toByte())
+                    md.update(data)
+                }
+                if (m == 0xDA) { // start of scan: the compressed picture runs to the end of the file
+                    val buf = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = s.read(buf)
+                        if (n < 0) break
+                        md.update(buf, 0, n)
+                    }
+                    break
+                }
+            }
+            return md.digest()
+        }
+    } catch (e: Exception) {
+        return null
+    }
+}
+
+/** Same photo: identical bytes, or (JPEG) the same picture with different EXIF/XMP blocks. */
+fun samePicture(a: File, b: File): Boolean {
+    if (a.length() == b.length() && sameContent(a, b)) return true
+    if (!Media.isJpeg(a) || !Media.isJpeg(b)) return false
+    val ha = jpegImageHash(a) ?: return false
+    val hb = jpegImageHash(b) ?: return false
+    return ha.contentEquals(hb)
 }

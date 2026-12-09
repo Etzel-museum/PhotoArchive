@@ -106,13 +106,13 @@ class Analyzer : Closeable {
     )
     private val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    /** Kinds for one photo/video (a video by its opening frame); 0 if nothing was recognised or the file can't be read. */
+    /** Kinds for one photo/video (a video by its opening frame); 0 if nothing was recognised, -1 if the file can't be read. */
     fun kinds(m: MediaItem): Int {
         val bmp: Bitmap = runCatching {
             val s = Size(SIZE, SIZE)
             if (m.video) ThumbnailUtils.createVideoThumbnail(m.file, s, null)
             else ThumbnailUtils.createImageThumbnail(m.file, s, null) // already turned upright from EXIF
-        }.getOrNull() ?: return 0
+        }.getOrNull() ?: return -1
         try {
             val img = InputImage.fromBitmap(bmp, 0)
             var k = 0

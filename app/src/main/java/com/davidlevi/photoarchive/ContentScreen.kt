@@ -70,7 +70,7 @@ class ContentScreen(a: MainActivity) : Screen(a) {
             Analyzer().use { an ->
                 for (m in list) {
                     if (stop.get() || a.isDestroyed) break
-                    if (m.file.exists()) c.put(m, an.kinds(m))
+                    an.kinds(m).let { k -> if (k >= 0) c.put(m, k) } // unreadable (or moved meanwhile): try again next time
                     done++
                     if (done % 10 == 0 || done == list.size) {
                         val d = done

@@ -88,7 +88,7 @@ object Scanner {
     ): MoveResult {
         val r = MoveResult()
         archive.ensure()
-        val sizes = archive.sizeIndex()
+        val dups = archive.dupIndex()
         val cutoff = System.currentTimeMillis() - keepDays * 86_400_000L
         val files = folders.flatMap { it.files }
         for ((i, f) in files.withIndex()) {
@@ -98,7 +98,7 @@ object Scanner {
             val t = Media.takenTime(f)
             if (keepDays > 0 && t >= cutoff) { r.kept++; continue }
             val len = f.length()
-            when (archive.add(f, t, Media.sourceOf(f), sizes)) {
+            when (archive.add(f, t, Media.sourceOf(f), dups)) {
                 Archive.Added.MOVED -> { r.moved++; r.bytes += len; r.oldPaths += f.path }
                 Archive.Added.DUPLICATE -> { r.dup++; r.oldPaths += f.path }
                 Archive.Added.FAILED -> r.failed++
