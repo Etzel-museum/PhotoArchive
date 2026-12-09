@@ -2,6 +2,7 @@ package com.davidlevi.photoarchive
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -15,12 +16,15 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** "Access all files" on Android 11+, the old storage permission on Android 10. */
 fun Context.hasStorageAccess(): Boolean =
@@ -106,6 +110,7 @@ class MainActivity : Activity() {
     private fun start() {
         stack.clear()
         async({ archive.ensure(); archive.purgeTrash(); Takeout.backfillGoogleMarks(archive) }) {}
+        AutoWork.schedule(this)
         push(HomeScreen(this))
     }
 
@@ -153,11 +158,54 @@ class MainActivity : Activity() {
         return true
     }
 
-    /** Like [async] for a heavy job; refused (returns false) while another one runs. */
-    fun <T> job(name: String, work: () -> T, done: (T) -> Unit): Boolean {
-        if (!Jobs.current.compareAndSet(null, name)) return !busy()
-        async({ try { work() } finally { Jobs.current.set(null) } }, done)
+    /**
+     * Like [async] for a heavy job; refused (returns false) while another one runs.
+     * [progress] is closed when it ends, also if it fails.
+     */
+    fun <T> job(name: String, work: () -> T, progress: Progress? = null, done: (T) -> Unit): Boolean {
+        if (!Jobs.current.compareAndSet(null, name)) { progress?.close(); return !busy() }
+        Thread {
+            val r = runCatching { try { work() } finally { Jobs.current.set(null) } }
+            ui.post {
+                progress?.close()
+                if (isDestroyed) return@post
+                r.onSuccess(done).onFailure { toast("שגיאה: ${it.message}") }
+            }
+        }.start()
         return true
+    }
+
+    /** A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open. */
+    inner class Progress(title: String) {
+        val cancel = AtomicBoolean(false)
+        private val text = label("מתחיל…", 15f, pal.text)
+        private val bar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
+        private val dlg = AlertDialog.Builder(this@MainActivity)
+            .setTitle(title)
+            .setView(vbox().apply {
+                setPadding(dpi(24), dpi(8), dpi(24), 0)
+                addView(text)
+                addView(bar, lp(MATCH, WRAP))
+            })
+            .setCancelable(false)
+            .setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר אחרי הקובץ הנוכחי…") }
+            .show()
+
+        init {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        /** From any thread. [total] 0 = length unknown. */
+        fun update(what: String, done: Int, total: Int) = post {
+            bar.isIndeterminate = total == 0
+            if (total > 0) { bar.max = total; bar.progress = done }
+            text.text = if (total > 0) "$what: ${fmtCount(done)} מתוך ${fmtCount(total)}" else "$what…"
+        }
+
+        fun close() {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (dlg.isShowing) dlg.dismiss()
+        }
     }
 
     fun post(r: () -> Unit) {
@@ -236,7 +284,7 @@ class PermissionScreen(a: MainActivity) : Screen(a) {
         view = v
         body.addView(a.label(
             "כדי לסדר את התמונות והסרטונים, האפליקציה צריכה גישה לקבצים בטלפון.\n\n" +
-                "לאפליקציה אין גישה לאינטרנט – שום דבר לא נשלח, הכול נשאר בטלפון.\n\n" +
+                "שום דבר לא נשלח לאינטרנט. האפליקציה מתחברת רק למחשב בבית, ורק אם תגדירו גיבוי אליו.\n\n" +
                 "במסך שייפתח, הדליקו את „גישה לכל הקבצים“ (או „אפשר ניהול של כל הקבצים“) וחזרו לכאן.",
             18f, pal.text
         ))

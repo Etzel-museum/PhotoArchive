@@ -1,0 +1,269 @@
+package com.davidlevi.photoarchive
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/** Backup settings, kept in the app's private storage (the password only encrypted, see [Secret]). */
+class BackupConfig(ctx: Context) {
+    private val p = ctx.getSharedPreferences("backup", Context.MODE_PRIVATE)
+
+    /** This phone's backup folder name on the PC/disk, e.g. "דוד". */
+    var name: String
+        get() = p.getString("name", "") ?: ""
+        set(v) { p.edit().putString("name", v).apply() }
+
+    /** Random id written into the backup folder, so two phones can't share one folder by mistake. */
+    val phoneId: String
+        get() = p.getString("phoneId", null) ?: UUID.randomUUID().toString().also { p.edit().putString("phoneId", it).apply() }
+
+    var host: String
+        get() = p.getString("host", "") ?: ""
+        set(v) { p.edit().putString("host", v).apply() }
+    var share: String
+        get() = p.getString("share", "") ?: ""
+        set(v) { p.edit().putString("share", v).apply() }
+    var user: String
+        get() = p.getString("user", "") ?: ""
+        set(v) { p.edit().putString("user", v).apply() }
+    var password: String?
+        get() = p.getString("pass", null)?.let { Secret.decrypt(it) }
+        set(v) { p.edit().putString("pass", v?.let { Secret.encrypt(it) }).apply() }
+
+    val pcReady: Boolean get() = name.isNotEmpty() && host.isNotEmpty() && share.isNotEmpty() && user.isNotEmpty()
+
+    /** Back up to the PC by itself, at night while charging on WiFi. */
+    var auto: Boolean
+        get() = p.getBoolean("auto", true)
+        set(v) { p.edit().putBoolean("auto", v).apply() }
+    /** Also back up WhatsApp's photos and videos (where they are). */
+    var includeWa: Boolean
+        get() = p.getBoolean("includeWa", true)
+        set(v) { p.edit().putBoolean("includeWa", v).apply() }
+
+    var lastPc: Long
+        get() = p.getLong("lastPc", 0)
+        set(v) { p.edit().putLong("lastPc", v).apply() }
+    var lastDisk: Long
+        get() = p.getLong("lastDisk", 0)
+        set(v) { p.edit().putLong("lastDisk", v).apply() }
+    var lastError: String?
+        get() = p.getString("lastError", null)
+        set(v) { p.edit().putString("lastError", v).apply() }
+
+    /** Move new photos from these folders into the archive by itself. */
+    var autoCollect: Boolean
+        get() = p.getBoolean("autoCollect", false)
+        set(v) { p.edit().putBoolean("autoCollect", v).apply() }
+    var collectFolders: Set<String>
+        get() = p.getStringSet("collectFolders", emptySet()) ?: emptySet()
+        set(v) { p.edit().putStringSet("collectFolders", v).apply() }
+
+    /** Delete from the phone what is safely on the PC: 0 off, 1 chosen WhatsApp groups, 2 all of WhatsApp, 3 everything. */
+    var deleteMode: Int
+        get() = p.getInt("deleteMode", 0)
+        set(v) { p.edit().putInt("deleteMode", v).apply() }
+    var deleteGroups: Set<String>
+        get() = p.getStringSet("deleteGroups", emptySet()) ?: emptySet()
+        set(v) { p.edit().putStringSet("deleteGroups", v).apply() }
+    /** Only items taken more than this many days ago. */
+    var deleteDays: Int
+        get() = p.getInt("deleteDays", 30)
+        set(v) { p.edit().putInt("deleteDays", v).apply() }
+
+    companion object {
+        val DELETE_MODES = arrayOf("כבוי", "קבוצות וואטסאפ שבוחרים", "כל התמונות והסרטונים של וואטסאפ", "הכול (גם הארכיון)")
+
+        /** Folder names can't hold \ / : * ? " < > |. */
+        fun cleanName(s: String) = s.replace(Regex("[\\\\/:*?\"<>|]"), "").trim().trimEnd('.')
+    }
+}
+
+/**
+ * Which phone files are safely in a backup: phone path -> [size, path in the backup].
+ * Kept in the archive (.backup-pc.json / .backup-disk.json), so it survives reinstalling the app.
+ */
+class BackupLog(private val file: File) {
+    private val map = HashMap<String, Pair<Long, String>>()
+    private var dirty = 0
+
+    init {
+        runCatching {
+            val o = JSONObject(file.readText())
+            for (k in o.keys()) {
+                val e = o.getJSONArray(k)
+                map[k] = e.getLong(0) to e.getString(1)
+            }
+        }
+    }
+
+    /** The path in the backup if [f] (with this size) was backed up, else null. */
+    @Synchronized
+    fun remote(f: File, size: Long): String? = map[f.path]?.takeIf { it.first == size }?.second
+
+    @Synchronized
+    fun put(f: File, size: Long, remote: String) {
+        map[f.path] = size to remote
+        if (++dirty >= 50) save()
+    }
+
+    @Synchronized
+    fun forget(f: File) { if (map.remove(f.path) != null) dirty++ }
+
+    @Synchronized
+    fun save() {
+        dirty = 0
+        runCatching {
+            val o = JSONObject()
+            for ((k, v) in map) o.put(k, JSONArray().put(v.first).put(v.second))
+            val tmp = File(file.path + ".tmp")
+            tmp.writeText(o.toString())
+            tmp.renameTo(file)
+        }
+    }
+}
+
+object Backup {
+    /** Top folder for disk backups; on the PC the shared folder itself plays this part. */
+    const val DISK_FOLDER = "גיבוי משפחתי"
+
+    private val logs = HashMap<String, BackupLog>()
+
+    fun log(archive: Archive, kind: String): BackupLog = synchronized(logs) {
+        val f = File(archive.root, ".backup-$kind.json")
+        logs.getOrPut(f.path) { BackupLog(f) }
+    }
+
+    class Item(val file: File, val size: Long, val time: Long, val remote: String, val media: MediaItem?)
+
+    /** Everything to back up: the archive, WhatsApp's photos/videos, the chat-backup copies. */
+    fun items(archive: Archive, cfg: BackupConfig): List<Item> {
+        val out = ArrayList<Item>()
+        for (m in archive.items(fresh = true)) out += Item(m.file, m.size, m.time, "ארכיון/" + archive.rel(m.file), m)
+        if (cfg.includeWa) for (w in WhatsApp.installs()) {
+            val media = File(w.root, "Media")
+            for (m in WhatsApp.mediaItems(w, archive, fresh = true)) {
+                out += Item(m.file, m.size, m.time, "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/"), m)
+            }
+        }
+        archive.waBackupDir.walkTopDown().filter { it.isFile }.forEach { f ->
+            out += Item(f, f.length(), f.lastModified(), "גיבוי צ'אטים/" + f.path.removePrefix(archive.waBackupDir.path + "/"), null)
+        }
+        return out
+    }
+
+    enum class Owner { OK, NEW, OTHER_PHONE }
+
+    /** Claims [name]'s folder for this phone, or reports that another phone uses it. */
+    fun checkOwner(t: BackupTarget, name: String, cfg: BackupConfig, takeOver: Boolean = false): Owner {
+        val path = "$name/.owner"
+        val id = t.readText(path)?.trim()
+        return when {
+            id == cfg.phoneId -> Owner.OK
+            id != null && !takeOver -> Owner.OTHER_PHONE
+            else -> {
+                t.mkdirs(name)
+                t.writeText(path, cfg.phoneId)
+                if (id == null) Owner.NEW else Owner.OK
+            }
+        }
+    }
+
+    class Result {
+        var copied = 0
+        var bytes = 0L
+        var failed = 0
+        var left = 0
+        var deleted = 0
+        var freed = 0L
+        val deletedPaths = ArrayList<String>()
+    }
+
+    /**
+     * Copies everything not yet in the backup. Each file is read back and compared before it counts
+     * as backed up. Stops at [deadline] or when [cancelled]; what was done is kept.
+     */
+    fun run(
+        archive: Archive,
+        cfg: BackupConfig,
+        t: BackupTarget,
+        kind: String,
+        progress: (done: Int, total: Int) -> Unit,
+        cancelled: () -> Boolean,
+        deadline: Long = Long.MAX_VALUE
+    ): Result {
+        val r = Result()
+        val name = cfg.name
+        val log = log(archive, kind)
+        val todo = items(archive, cfg).filter { log.remote(it.file, it.size) == null }
+        for ((i, it) in todo.withIndex()) {
+            if (cancelled() || System.currentTimeMillis() > deadline) { r.left = todo.size - i; break }
+            if (i % 5 == 0) progress(i, todo.size)
+            if (!it.file.exists()) continue
+            val ok = runCatching { copyOne(t, it, "$name/${it.remote}") }.getOrNull()
+            if (ok != null) {
+                log.put(it.file, it.size, ok)
+                r.copied++
+                r.bytes += it.size
+            } else {
+                r.failed++
+            }
+        }
+        progress(todo.size, todo.size)
+        log.save()
+        // The archive's own records (dates, groups, content), so a restore has them too.
+        for (meta in listOf(".index.json", ".wa-groups.json", ".content.json", ".takeout.json")) {
+            val f = File(archive.root, meta)
+            if (f.isFile) runCatching { t.mkdirs("$name/.meta"); t.writeText("$name/.meta/$meta", f.readText()) }
+        }
+        return r
+    }
+
+    /** Puts one file in the backup; returns its path there, or null if it failed. */
+    private fun copyOne(t: BackupTarget, it: Item, path: String): String? {
+        t.mkdirs(path.substringBeforeLast('/'))
+        var p = path
+        var n = 1
+        while (true) {
+            val existing = t.size(p)
+            if (existing < 0) return if (t.put(it.file, p, it.time)) p else null
+            if (existing == it.size && t.same(it.file, p)) return p // already there (e.g. after reinstalling)
+            // A different file with the same name: never replace it, use "name (2).jpg".
+            n++
+            p = path.substringBeforeLast('.') + " ($n)." + path.substringAfterLast('.')
+        }
+    }
+
+    /**
+     * Deletes from the phone what [cfg] asks for – only files that are in the PC backup with the
+     * same size, checked on the PC right now. Never touches anything that wasn't backed up.
+     */
+    fun autoDelete(archive: Archive, cfg: BackupConfig, t: BackupTarget, r: Result) {
+        val mode = cfg.deleteMode
+        if (mode == 0) return
+        val log = log(archive, "pc")
+        val cutoff = System.currentTimeMillis() - cfg.deleteDays * 86_400_000L
+        val groups = cfg.deleteGroups
+        for (it in items(archive, cfg)) {
+            val m = it.media ?: continue
+            if (m.time > cutoff) continue
+            val wanted = when (mode) {
+                1 -> m.inPlace && m.group != null && m.group in groups
+                2 -> m.inPlace
+                else -> true
+            }
+            if (!wanted) continue
+            val remote = log.remote(it.file, it.size) ?: continue
+            if (runCatching { t.size(remote) }.getOrDefault(-1L) != it.size) continue
+            if (it.file.delete()) {
+                if (!m.inPlace) archive.forget(it.file)
+                r.deleted++
+                r.freed += it.size
+                r.deletedPaths += it.file.path
+            }
+        }
+        archive.saveIndex()
+    }
+}

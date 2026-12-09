@@ -2,10 +2,7 @@ package com.davidlevi.photoarchive
 
 import android.app.AlertDialog
 import android.view.View
-import android.view.WindowManager
 import android.widget.CheckBox
-import android.widget.ProgressBar
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Lists the phone's photo folders; the checked ones are moved into the archive. */
 class ScanScreen(a: MainActivity) : Screen(a) {
@@ -14,6 +11,13 @@ class ScanScreen(a: MainActivity) : Screen(a) {
     private val list = a.vbox()
     private val keepText = a.label("", 16f, pal.text)
     private val goBtn = a.button("", pal, pal.accentFill) { confirmMove() }
+    private val cfg = BackupConfig(a)
+    private val autoBox = CheckBox(a).apply {
+        text = "לאסוף אוטומטית את התיקיות המסומנות"
+        textSize = 16f
+        setTextColor(pal.text)
+    }
+    private val autoInfo = a.label("", 14f, pal.muted)
     override val view: View
 
     init {
@@ -27,6 +31,12 @@ class ScanScreen(a: MainActivity) : Screen(a) {
             addView(a.label("שינוי", 15f, pal.accent, bold = true).apply { setPadding(0, a.dpi(6), 0, 0) })
             setOnClickListener { pickKeepDays(a) { updateKeep() } }
         }, lp(MATCH, WRAP).apply { topMargin = a.dpi(12) })
+        body.addView(a.card().apply {
+            addView(autoBox)
+            addView(autoInfo)
+        }, lp(MATCH, WRAP).apply { topMargin = a.dpi(12) })
+        autoBox.isChecked = cfg.autoCollect
+        autoBox.setOnCheckedChangeListener { _, on -> setAuto(on) }
         body.addView(a.label(
             "התמונות שיועברו ייעלמו מהגלריה הרגילה של הטלפון ויופיעו ב„התמונות שלי“. " +
                 "הן לא יגובו יותר ל-Google Photos (מה שכבר גובה נשאר בענן). " +
@@ -36,6 +46,23 @@ class ScanScreen(a: MainActivity) : Screen(a) {
         body.addView(goBtn, lp(MATCH, WRAP).apply { topMargin = a.dpi(16) })
         updateKeep()
         scan()
+    }
+
+    private fun setAuto(on: Boolean) {
+        cfg.autoCollect = on
+        saveAutoFolders()
+        AutoWork.schedule(a)
+        updateAutoInfo()
+    }
+
+    private fun saveAutoFolders() {
+        if (cfg.autoCollect && folders.isNotEmpty()) cfg.collectFolders = folders.filter { it.checked }.mapTo(HashSet()) { it.dir.path }
+    }
+
+    private fun updateAutoInfo() {
+        autoInfo.text = if (!cfg.autoCollect) "כבוי. כשהוא פעיל, תמונות חדשות מהתיקיות המסומנות עוברות לארכיון לבד, כשהטלפון בטעינה."
+        else if (cfg.collectFolders.isEmpty()) "פעיל, אבל לא סומנו תיקיות."
+        else "פעיל: ${fmtCount(cfg.collectFolders.size)} תיקיות. מה שצולם ${keepLabel(a.archive.keepDays)} נשאר בגלריה."
     }
 
     private fun updateKeep() {
@@ -49,6 +76,8 @@ class ScanScreen(a: MainActivity) : Screen(a) {
         updateGo()
         a.async({ Scanner.findFolders(a, a.archive.root) }) {
             folders = it
+            // With automatic collecting on, the marks show (and edit) its folders.
+            if (cfg.autoCollect) for (f in it) f.checked = f.dir.path in cfg.collectFolders
             status.text = if (it.isEmpty()) "לא נמצאו בטלפון תמונות להעברה."
             else "סמנו את התיקיות שרוצים להעביר לארכיון:"
             for ((i, f) in it.withIndex()) {
@@ -74,6 +103,8 @@ class ScanScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun updateGo() {
+        saveAutoFolders()
+        updateAutoInfo()
         val chosen = folders.filter { it.checked }
         val n = chosen.sumOf { it.files.size }
         goBtn.text = if (n == 0) "סמנו תיקיות להעברה"
@@ -96,37 +127,16 @@ class ScanScreen(a: MainActivity) : Screen(a) {
 
     private fun runMove(chosen: List<Scanner.Folder>) {
         if (a.busy()) return
-        val total = chosen.sumOf { it.files.size }
-        val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { max = total }
-        val text = a.label("מתחיל…", 15f, pal.text)
-        val cancel = AtomicBoolean(false)
-        val dlg = AlertDialog.Builder(a)
-            .setTitle("מעביר לארכיון…")
-            .setView(a.vbox().apply {
-                setPadding(a.dpi(24), a.dpi(8), a.dpi(24), 0)
-                addView(text)
-                addView(bar, lp(MATCH, WRAP))
-            })
-            .setCancelable(false)
-            .setNegativeButton("עצירה") { _, _ -> cancel.set(true) }
-            .show()
-        a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val p = a.Progress("מעביר לארכיון…")
         a.job("העברה לארכיון", {
-            Scanner.move(a.archive, chosen, a.archive.keepDays, { done, all ->
-                a.post {
-                    bar.progress = done
-                    text.text = "${fmtCount(done)} מתוך ${fmtCount(all)}"
-                }
-            }, { cancel.get() })
-        }) { r ->
-            a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            if (dlg.isShowing) dlg.dismiss()
+            Scanner.move(a.archive, chosen, a.archive.keepDays, { done, all -> p.update("הועברו", done, all) }, { p.cancel.get() })
+        }, p) { r ->
             a.rescan(r.oldPaths)
             val lines = mutableListOf("הועברו לארכיון: ${fmtCount(r.moved)} (${fmtSize(r.bytes)})")
             if (r.dup > 0) lines += "כבר היו בארכיון ולכן הוסרו מהגלריה: ${fmtCount(r.dup)}"
             if (r.kept > 0) lines += "נשארו בגלריה כי הם חדשים: ${fmtCount(r.kept)}"
             if (r.failed > 0) lines += "לא הצליחו לעבור: ${fmtCount(r.failed)} (אולי אין מספיק מקום)"
-            if (cancel.get()) lines += "\nההעברה נעצרה לפני הסוף."
+            if (p.cancel.get()) lines += "\nההעברה נעצרה לפני הסוף."
             AlertDialog.Builder(a).setTitle("סיום").setMessage(lines.joinToString("\n"))
                 .setPositiveButton("אישור", null).show()
             scan()

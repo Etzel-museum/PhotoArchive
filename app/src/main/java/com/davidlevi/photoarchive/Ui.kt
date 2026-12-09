@@ -27,6 +27,8 @@ class Palette(val dark: Boolean) {
     /** Button fills; white text reads on both in light and dark mode. */
     val accentFill = 0xFF378ADD.toInt()
     val dangerFill = 0xFFA32D2D.toInt()
+    /** Text that needs attention (no backup yet, an error). */
+    val warn = if (dark) 0xFFF09595.toInt() else 0xFFA32D2D.toInt()
 
     companion object {
         fun of(ctx: Context) = Palette(

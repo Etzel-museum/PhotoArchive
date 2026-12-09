@@ -230,6 +230,12 @@ class Archive(ctx: Context) {
         return dest
     }
 
+    /** Drops a deleted archive file from the index (the caller saves it). */
+    @Synchronized
+    fun forget(f: File) {
+        index.remove(rel(f))
+    }
+
     // ---- WhatsApp groups, tagged from chat exports ----
 
     private val groupsFile get() = File(root, ".wa-groups.json")

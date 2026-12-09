@@ -47,28 +47,6 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
             backupCard(w)
             mediaCard(w)
         }
-        groupsCard(apps.first())
-        driveCard(apps.first())
-    }
-
-    private fun groupsCard(w: WaApp) {
-        val c = card("תיוג לפי קבוצה")
-        c.addView(text(
-            "כדי לסנן תמונות לפי קבוצה, מייצאים את הקבוצה מוואטסאפ לכאן – פעם אחת לכל קבוצה חשובה. " +
-                "שום דבר לא מועתק; האפליקציה רק קוראת אילו קבצים שייכים לקבוצה."
-        ))
-        c.addView(text(
-            "בוואטסאפ, בתוך הקבוצה: ⋮ ← עוד ← ייצוא צ'אט ← „כולל מדיה“ ← בוחרים „תיוג קבוצה בארכיון“.",
-            pal.text
-        ))
-        val status = text("", pal.text2, 14f)
-        c.addView(status)
-        a.async({ a.archive.groups().values.groupingBy { it }.eachCount() }) { counts ->
-            status.text = if (counts.isEmpty()) "עדיין לא תויגו קבוצות."
-            else "תויגו: " + counts.entries.sortedByDescending { it.value }
-                .joinToString(" · ") { "${it.key} (${fmtCount(it.value)})" }
-        }
-        c.addView(a.button("פתיחת וואטסאפ", pal) { a.openApp(w.pkg) }, buttonLp())
     }
 
     private fun backupCard(w: WaApp) {
@@ -96,6 +74,10 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
                 setPadding(0, a.dpi(12), 0, 0)
                 setOnClickListener { restoreHelp(w) }
             })
+            c.addView(a.label("איך להקטין את הגיבוי לחשבון גוגל?", 15f, pal.accent, bold = true).apply {
+                setPadding(0, a.dpi(10), 0, 0)
+                setOnClickListener { driveHelp(w) }
+            })
         }
     }
 
@@ -122,8 +104,8 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
                 "סרטונים: ${fmtCount(videos.size)} · ${fmtSize(videos.sumOf { it.size })}"
         }
         c.addView(a.button("עיון ומחיקה", pal, pal.accentFill) { a.push(GalleryScreen(a, WaLibrary(a, w))) }, buttonLp())
+        c.addView(a.button("לפי קבוצה", pal) { byGroup(w) }, buttonLp())
         c.addView(a.button("כפולים שכבר שמורים בארכיון", pal) { findCopies(w) }, buttonLp())
-        c.addView(a.button("מחיקה לפי קבוצה", pal) { byGroupHelp(w) }, buttonLp())
     }
 
     /** WhatsApp files that also sit in the archive (e.g. from Google Photos): the WhatsApp copy can go. */
@@ -140,7 +122,7 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
             val bytes = copies.sumOf { it.size }
             AlertDialog.Builder(a).setTitle("כפולים")
                 .setMessage(
-                    "ל-${fmtCount(copies.size)} קבצים בתיקיית וואטסאפ (${fmtSize(bytes)}) יש עותק זהה בארכיון.\n\n" +
+                    "ל-${fmtCount(copies.size)} קבצים בתיקיית וואטסאפ (${fmtSize(bytes)}) התמונה שלהם כבר שמורה בארכיון.\n\n" +
                         "מחיקה שלהם מתיקיית וואטסאפ תפנה ${fmtSize(bytes)}, והם יישארו שמורים בארכיון. " +
                         "בצ'אט עצמו הם יופיעו מטושטשים."
                 )
@@ -151,28 +133,41 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
         }
     }
 
-    private fun byGroupHelp(w: WaApp) {
-        AlertDialog.Builder(a).setTitle("מחיקה לפי קבוצה")
+    /** Tagged chats with their counts; picking one opens its photos for browsing and deleting. */
+    private fun byGroup(w: WaApp) {
+        a.async({ a.archive.groups().values.groupingBy { it }.eachCount() }) { counts ->
+            if (counts.isEmpty()) { tagHelp(w); return@async }
+            val names = counts.entries.sortedByDescending { it.value }.map { it.key }
+            val labels = names.map { "$it (${fmtCount(counts[it] ?: 0)})" } + "תיוג קבוצה נוספת…"
+            AlertDialog.Builder(a).setTitle("לפי קבוצה")
+                .setItems(labels.toTypedArray()) { _, i ->
+                    if (i == names.size) tagHelp(w)
+                    else a.push(GalleryScreen(a, WaLibrary(a, w), initialGroup = names[i]))
+                }.show()
+        }
+    }
+
+    /** The app can't see chats; exporting a chat to it once tells it which files belong to that chat. */
+    private fun tagHelp(w: WaApp) {
+        AlertDialog.Builder(a).setTitle("תיוג קבוצה")
             .setMessage(
-                "את המידע מאיזו קבוצה הגיעה כל תמונה רק וואטסאפ עצמה יודעת, ולכן עושים את זה שם:\n\n" +
-                    "וואטסאפ ← ⋮ ← הגדרות ← אחסון ונתונים ← ניהול אחסון\n\n" +
-                    "בוחרים קבוצה, מסמנים „בחר הכול“ ומוחקים."
+                "כדי לדעת אילו תמונות שייכות לקבוצה, מייצאים אותה מוואטסאפ לכאן – פעם אחת לכל קבוצה. " +
+                    "שום דבר לא מועתק; האפליקציה רק קוראת את שמות הקבצים.\n\n" +
+                    "בוואטסאפ, בתוך הקבוצה: ⋮ ← עוד ← ייצוא צ'אט ← „כולל מדיה“ ← בוחרים „תיוג קבוצה בארכיון“."
             )
             .setPositiveButton("פתיחת וואטסאפ") { _, _ -> a.openApp(w.pkg) }
             .setNegativeButton("סגירה", null).show()
     }
 
-    private fun driveCard(w: WaApp) {
-        val c = card("הגיבוי לחשבון גוגל")
-        c.addView(text(
-            "ההמלצה: להשאיר את הגיבוי לגוגל רק לצ'אטים, בלי סרטונים. כך הוא תופס מעט מקום, " +
-                "ואם הטלפון אובד – ההודעות לא הולכות לאיבוד. התמונות והסרטונים נשמרים בארכיון."
-        ))
-        c.addView(text(
-            "בוואטסאפ: ⋮ ← הגדרות ← צ'אטים ← גיבוי צ'אטים ← לכבות את „כולל סרטונים“.\n" +
-                "הגיבוי הבא יחליף את הקודם בחשבון גוגל ויפנה את המקום.",
-            pal.text
-        ))
-        c.addView(a.button("פתיחת וואטסאפ", pal) { a.openApp(w.pkg) }, buttonLp())
+    private fun driveHelp(w: WaApp) {
+        AlertDialog.Builder(a).setTitle("הגיבוי לחשבון גוגל")
+            .setMessage(
+                "ההמלצה: להשאיר את הגיבוי לגוגל רק לצ'אטים, בלי סרטונים. כך הוא תופס מעט מקום, " +
+                    "ואם הטלפון אובד – ההודעות לא הולכות לאיבוד.\n\n" +
+                    "בוואטסאפ: ⋮ ← הגדרות ← צ'אטים ← גיבוי צ'אטים ← לכבות את „כולל סרטונים“. " +
+                    "הגיבוי הבא יחליף את הקודם בחשבון גוגל ויפנה את המקום."
+            )
+            .setPositiveButton("פתיחת וואטסאפ") { _, _ -> a.openApp(w.pkg) }
+            .setNegativeButton("סגירה", null).show()
     }
 }

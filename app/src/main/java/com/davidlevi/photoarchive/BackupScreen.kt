@@ -1,0 +1,343 @@
+package com.davidlevi.photoarchive
+
+import android.app.AlertDialog
+import android.text.InputType
+import android.view.View
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import java.io.File
+
+/** Backup to the home PC (automatic) and to a disk plugged into the phone; deleting what is backed up. */
+class BackupScreen(a: MainActivity) : Screen(a) {
+    private val cfg = BackupConfig(a)
+    override val view: View
+    private val body: LinearLayout
+
+    init {
+        val (v, b) = a.page("גיבוי")
+        view = v
+        body = b
+    }
+
+    override fun onShow() = build()
+
+    private fun card(title: String): LinearLayout {
+        val c = a.card()
+        c.addView(a.label(title, 18f, pal.text, bold = true))
+        body.addView(c, lp(MATCH, WRAP).apply { topMargin = a.dpi(12) })
+        return c
+    }
+
+    private fun text(s: String, color: Int = pal.text2, size: Float = 15f) =
+        a.label(s, size, color).apply { setPadding(0, a.dpi(6), 0, 0) }
+
+    private fun buttonLp() = lp(MATCH, WRAP).apply { topMargin = a.dpi(10) }
+
+    private fun check(label: String, on: Boolean, changed: (Boolean) -> Unit) = CheckBox(a).apply {
+        text = label
+        textSize = 16f
+        setTextColor(pal.text)
+        isChecked = on
+        setOnCheckedChangeListener { _, v -> changed(v) }
+    }
+
+    private fun build() {
+        body.removeAllViews()
+        body.addView(text(
+            "הגיבוי מעתיק לכל מקום רק מה שעוד לא נמצא בו, ובודק כל קובץ אחרי ההעתקה. " +
+                "הוא אף פעם לא מוחק ולא דורס קבצים במחשב או בדיסק.",
+            pal.text
+        ))
+        pcCard()
+        diskCard()
+        deleteCard()
+    }
+
+    // ---- PC ----
+
+    private fun pcCard() {
+        val c = card("גיבוי למחשב בבית")
+        if (!cfg.pcReady) {
+            c.addView(text("עוד לא הוגדר מחשב. צריך במחשב תיקייה משותפת, ופעם אחת להזין כאן את פרטי החיבור."))
+            c.addView(a.button("הגדרת חיבור למחשב", pal, pal.accentFill) { a.push(BackupSetupScreen(a)) }, buttonLp())
+            return
+        }
+        c.addView(text("מחשב: ${cfg.host} · תיקייה: ${cfg.share}\nשם הגיבוי: ${cfg.name}"))
+        c.addView(text(
+            if (cfg.lastPc == 0L) "עוד לא גובה." else "גיבוי אחרון שהושלם: ${fmtDateTime(cfg.lastPc)}",
+            if (cfg.lastPc == 0L) pal.warn else pal.text
+        ))
+        cfg.lastError?.let { c.addView(text("בפעם האחרונה: $it", pal.warn, 14f)) }
+        val count = text("סופר…", pal.text2, 14f)
+        c.addView(count)
+        a.async({
+            val log = Backup.log(a.archive, "pc")
+            val all = Backup.items(a.archive, cfg)
+            all.size to all.count { log.remote(it.file, it.size) != null }
+        }) { (n, done) ->
+            count.text = if (done >= n) "✓ כל ${fmtCount(n)} הפריטים נמצאים במחשב."
+            else "במחשב: ${fmtCount(done)} מתוך ${fmtCount(n)} פריטים. חסרים ${fmtCount(n - done)}."
+        }
+        c.addView(a.button("גיבוי עכשיו", pal, pal.accentFill) { runPc() }, buttonLp())
+        c.addView(check("גיבוי אוטומטי (כשהטלפון בטעינה וב-WiFi בבית)", cfg.auto) {
+            cfg.auto = it
+            AutoWork.schedule(a)
+        }, buttonLp())
+        c.addView(check("לגבות גם את התמונות והסרטונים של וואטסאפ", cfg.includeWa) { cfg.includeWa = it; build() })
+        c.addView(a.button("שינוי פרטי החיבור", pal) { a.push(BackupSetupScreen(a)) }, buttonLp())
+    }
+
+    private fun runPc() {
+        if (a.busy()) return
+        val p = a.Progress("מגבה למחשב…")
+        a.job("גיבוי למחשב", {
+            p.update("מתחבר למחשב", 0, 0)
+            SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
+                if (Backup.checkOwner(t, cfg.name, cfg) == Backup.Owner.OTHER_PHONE) {
+                    error("במחשב כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר. אפשר לבחור שם אחר ב„שינוי פרטי החיבור“.")
+                }
+                p.update("בודק מה חסר במחשב", 0, 0)
+                val r = Backup.run(a.archive, cfg, t, "pc", { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
+                if (r.left == 0 && r.failed == 0) {
+                    cfg.lastPc = System.currentTimeMillis()
+                    cfg.lastError = null
+                    p.update("מפנה מקום לפי ההגדרה", 0, 0)
+                    Backup.autoDelete(a.archive, cfg, t, r)
+                }
+                r
+            }
+        }, p) { r -> done(r, "למחשב") }
+    }
+
+    private fun done(r: Backup.Result, where: String) {
+        a.rescan(r.deletedPaths)
+        val lines = mutableListOf("הועתקו $where: ${fmtCount(r.copied)} (${fmtSize(r.bytes)})")
+        if (r.failed > 0) lines += "לא הצליחו: ${fmtCount(r.failed)} – ינסו שוב בפעם הבאה."
+        if (r.left > 0) lines += "נשארו להעתקה: ${fmtCount(r.left)} – אפשר להמשיך מתי שרוצים."
+        if (r.copied == 0 && r.failed == 0 && r.left == 0) lines[0] = "הכול כבר היה בגיבוי ✓"
+        if (r.deleted > 0) lines += "נמחקו מהטלפון (שמורים בגיבוי): ${fmtCount(r.deleted)} · ${fmtSize(r.freed)}"
+        AlertDialog.Builder(a).setTitle("הגיבוי הסתיים").setMessage(lines.joinToString("\n"))
+            .setPositiveButton("אישור", null).show()
+        build()
+    }
+
+    // ---- disk ----
+
+    private fun diskCard() {
+        val c = card("גיבוי לדיסק נייד")
+        c.addView(text("מחברים לטלפון דיסק או כרטיס זיכרון (בכבל USB-C), והגיבוי נשמר בו בתיקייה „${Backup.DISK_FOLDER}“."))
+        if (cfg.lastDisk > 0) c.addView(text("גיבוי אחרון לדיסק: ${fmtDateTime(cfg.lastDisk)}", pal.text))
+        val vols = Scanner.volumes(a).drop(1).filter { it.second.path != a.archive.root.parentFile?.path }
+        if (vols.isEmpty()) {
+            c.addView(text("לא מחובר כרגע דיסק.", pal.text))
+            c.addView(a.button("בדיקה שוב", pal) { build() }, buttonLp())
+            return
+        }
+        for ((label, dir) in vols) {
+            c.addView(a.button("גיבוי ל$label", pal, pal.accentFill) { withName { runDisk(label, dir) } }, buttonLp())
+        }
+    }
+
+    /** The disk backup needs a name too (the PC setup asks for it); ask here if it's missing. */
+    private fun withName(then: () -> Unit) {
+        if (cfg.name.isNotEmpty()) { then(); return }
+        val input = EditText(a).apply { hint = "למשל: דוד"; setSingleLine() }
+        AlertDialog.Builder(a).setTitle("שם הגיבוי")
+            .setMessage("כל בן משפחה מקבל תיקייה משלו בגיבוי. איך לקרוא לתיקייה שלך?")
+            .setView(a.vbox().apply { setPadding(a.dpi(24), 0, a.dpi(24), 0); addView(input) })
+            .setPositiveButton("המשך") { _, _ ->
+                val n = BackupConfig.cleanName(input.text.toString())
+                if (n.isEmpty()) return@setPositiveButton
+                cfg.name = n
+                then()
+            }
+            .setNegativeButton("ביטול", null).show()
+    }
+
+    private fun runDisk(label: String, dir: File) {
+        if (a.busy()) return
+        val p = a.Progress("מגבה לדיסק…")
+        a.job("גיבוי לדיסק", {
+            val base = File(dir, Backup.DISK_FOLDER)
+            base.mkdirs()
+            if (!base.isDirectory) error("אין אפשרות לכתוב לדיסק הזה")
+            FileTarget(base, label).use { t ->
+                if (Backup.checkOwner(t, cfg.name, cfg) == Backup.Owner.OTHER_PHONE) {
+                    error("בדיסק כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
+                }
+                val r = Backup.run(a.archive, cfg, t, "disk", { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
+                if (r.left == 0 && r.failed == 0) cfg.lastDisk = System.currentTimeMillis()
+                r
+            }
+        }, p) { r -> done(r, "לדיסק") }
+    }
+
+    // ---- freeing space ----
+
+    private fun deleteCard() {
+        val c = card("פינוי מקום בטלפון")
+        c.addView(text(
+            "מה שנמצא בגיבוי במחשב אפשר למחוק מהטלפון. אחרי המחיקה המחשב הוא העותק היחיד – " +
+                "לכן כדאי שיהיה גם עותק בדיסק."
+        ))
+        c.addView(a.button("הצגת מה שכבר גובה (למחיקה ידנית)", pal) {
+            a.push(GalleryScreen(a, ArchiveLibrary(a), initialPlace = PLACE_BACKED_UP))
+        }, buttonLp())
+        val mode = cfg.deleteMode
+        val desc = when (mode) {
+            0 -> "כבויה"
+            1 -> "פעילה: קבוצות וואטסאפ – ${cfg.deleteGroups.joinToString(", ").ifEmpty { "לא נבחרו" }}"
+            else -> "פעילה: ${BackupConfig.DELETE_MODES[mode]}"
+        } + (if (mode != 0) "\nרק מה שצולם לפני יותר מ-${cfg.deleteDays} יום, ורק אחרי שנבדק שהוא במחשב." else "")
+        c.addView(text("מחיקה אוטומטית: $desc", if (mode == 0) pal.text2 else pal.text))
+        c.addView(a.button("שינוי המחיקה האוטומטית", pal) { pickDeleteMode() }, buttonLp())
+    }
+
+    private fun pickDeleteMode() {
+        AlertDialog.Builder(a).setTitle("מה למחוק מהטלפון אחרי הגיבוי?")
+            .setItems(BackupConfig.DELETE_MODES) { _, i ->
+                when (i) {
+                    0 -> { cfg.deleteMode = 0; build() }
+                    1 -> pickGroups()
+                    else -> pickDays(i)
+                }
+            }.show()
+    }
+
+    private fun pickGroups() {
+        val groups = a.archive.groups().values.toSortedSet().toTypedArray()
+        if (groups.isEmpty()) {
+            AlertDialog.Builder(a).setMessage("עדיין לא תויגו קבוצות. מתייגים במסך וואטסאפ ← „לפי קבוצה“.")
+                .setPositiveButton("אישור", null).show()
+            return
+        }
+        val on = BooleanArray(groups.size) { groups[it] in cfg.deleteGroups }
+        AlertDialog.Builder(a).setTitle("אילו קבוצות?")
+            .setMultiChoiceItems(groups, on) { _, i, v -> on[i] = v }
+            .setPositiveButton("המשך") { _, _ ->
+                cfg.deleteGroups = groups.filterIndexed { i, _ -> on[i] }.toSet()
+                if (cfg.deleteGroups.isNotEmpty()) pickDays(1)
+            }
+            .setNegativeButton("ביטול", null).show()
+    }
+
+    private fun pickDays(mode: Int) {
+        val days = intArrayOf(7, 30, 90, 365)
+        val labels = days.map { "מה שצולם לפני יותר מ-${if (it == 365) "שנה" else "$it יום"}" }.toTypedArray()
+        AlertDialog.Builder(a).setTitle("מאיזה גיל?")
+            .setItems(labels) { _, i ->
+                AlertDialog.Builder(a).setTitle("להפעיל מחיקה אוטומטית?")
+                    .setMessage(
+                        "אחרי כל גיבוי למחשב יימחקו מהטלפון: ${BackupConfig.DELETE_MODES[mode]}, ${labels[i]}.\n\n" +
+                            "נמחק רק מה שנבדק באותו רגע שהוא נמצא במחשב. המחיקה סופית – בלי סל מחזור – " +
+                            "והעותק היחיד יהיה במחשב (ובדיסק, אם מגבים גם אליו)." +
+                            (if (mode != 3) "\nבצ'אטים של וואטסאפ התמונות שנמחקו יופיעו מטושטשות." else "")
+                    )
+                    .setPositiveButton("הפעלה") { _, _ ->
+                        cfg.deleteMode = mode
+                        cfg.deleteDays = days[i]
+                        build()
+                    }
+                    .setNegativeButton("ביטול", null).show()
+            }.show()
+    }
+}
+
+/** Connection details for the PC's shared folder, checked before they are saved. */
+class BackupSetupScreen(a: MainActivity) : Screen(a) {
+    private val cfg = BackupConfig(a)
+    override val view: View
+    private val name = field("למשל: דוד", cfg.name)
+    private val host = field("למשל: 192.168.1.20", cfg.host)
+    private val share = field("שם התיקייה המשותפת", cfg.share.ifEmpty { "גיבוי" })
+    private val user = field("שם המשתמש במחשב", cfg.user)
+    private val pass = field(if (cfg.password != null) "שמורה (להשאיר ריק כדי לא לשנות)" else "הסיסמה של המשתמש", "").apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    }
+
+    init {
+        val (v, body) = a.page("חיבור למחשב")
+        view = v
+        fun row(title: String, f: EditText, note: String? = null) {
+            body.addView(a.label(title, 15f, pal.text, bold = true).apply { setPadding(0, a.dpi(14), 0, 0) })
+            body.addView(f, lp(MATCH, WRAP))
+            if (note != null) body.addView(a.label(note, 13f, pal.muted))
+        }
+        body.addView(a.label(
+            "פרטי החיבור נשמרים מוצפנים בטלפון. האפליקציה מתחברת רק למחשב ברשת הביתית, בחיבור מוצפן.",
+            14f, pal.text2
+        ))
+        row("שם הגיבוי שלך", name, "כל בן משפחה מקבל במחשב תיקייה משלו בשם הזה.")
+        row("כתובת המחשב", host)
+        body.addView(a.label("חיפוש מחשבים ברשת", 15f, pal.accent, bold = true).apply {
+            setPadding(0, a.dpi(8), 0, 0)
+            setOnClickListener { findPcs() }
+        })
+        row("התיקייה המשותפת", share)
+        row("משתמש", user, "מומלץ משתמש נפרד לגיבוי, עם סיסמה משלו – לא הסיסמה הרגילה שלך למחשב.")
+        row("סיסמה", pass)
+        body.addView(a.button("חיבור ובדיקה", pal, pal.accentFill) { test(false) }, lp(MATCH, WRAP).apply {
+            topMargin = a.dpi(20)
+        })
+    }
+
+    private fun field(hint: String, value: String) = EditText(a).apply {
+        this.hint = hint
+        setText(value)
+        setSingleLine()
+        setTextColor(pal.text)
+        setHintTextColor(pal.muted)
+    }
+
+    private fun findPcs() {
+        val wait = AlertDialog.Builder(a).setMessage("מחפש מחשבים ברשת הביתית…").setCancelable(false).show()
+        a.async({ Lan.findPcs() }) { pcs ->
+            wait.dismiss()
+            if (pcs.isEmpty()) {
+                AlertDialog.Builder(a).setMessage(
+                    "לא נמצאו מחשבים עם תיקייה משותפת. האם הטלפון מחובר ל-WiFi של הבית, והמחשב דלוק?"
+                ).setPositiveButton("אישור", null).show()
+                return@async
+            }
+            AlertDialog.Builder(a).setTitle("מחשבים שנמצאו")
+                .setItems(pcs.map { (ip, n) -> if (n != null) "$n ($ip)" else ip }.toTypedArray()) { _, i ->
+                    host.setText(pcs[i].first)
+                }.show()
+        }
+    }
+
+    private fun test(takeOver: Boolean) {
+        val n = BackupConfig.cleanName(name.text.toString())
+        val h = host.text.toString().trim()
+        val s = share.text.toString().trim().trim('\\', '/')
+        val u = user.text.toString().trim()
+        val pw = pass.text.toString().ifEmpty { cfg.password ?: "" }
+        if (n.isEmpty() || h.isEmpty() || s.isEmpty() || u.isEmpty() || pw.isEmpty()) {
+            a.toast("צריך למלא את כל השדות")
+            return
+        }
+        val wait = AlertDialog.Builder(a).setMessage("מתחבר למחשב…").setCancelable(false).show()
+        a.async({
+            runCatching { SmbTarget.open(h, s, u, pw).use { Backup.checkOwner(it, n, cfg, takeOver) } }
+        }) { r ->
+            wait.dismiss()
+            val owner = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
+            if (owner == Backup.Owner.OTHER_PHONE) {
+                AlertDialog.Builder(a).setTitle("השם כבר תפוס")
+                    .setMessage("במחשב כבר יש גיבוי בשם „$n“ מטלפון אחר. זה אתה, בטלפון חדש?")
+                    .setPositiveButton("כן, להמשיך את אותו גיבוי") { _, _ -> test(true) }
+                    .setNegativeButton("לא, אבחר שם אחר", null).show()
+                return@async
+            }
+            cfg.name = n
+            cfg.host = h
+            cfg.share = s
+            cfg.user = u
+            cfg.password = pw
+            AutoWork.schedule(a)
+            a.toast("החיבור למחשב הצליח")
+            a.back()
+        }
+    }
+}

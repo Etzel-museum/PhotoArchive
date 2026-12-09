@@ -1,0 +1,100 @@
+package com.davidlevi.photoarchive
+
+import android.content.Context
+import android.media.MediaScannerConnection
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * The automatic run, a few times a day while the phone is charging (and on WiFi when it backs up):
+ * collect new photos into the archive, then back up to the PC, then – only if turned on – delete
+ * from the phone what is safely on the PC.
+ */
+class AutoWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+    override fun doWork(): Result {
+        val ctx = applicationContext
+        if (!ctx.hasStorageAccess()) return Result.success()
+        // Something else heavy is running in the app right now: try again later.
+        if (!Jobs.current.compareAndSet(null, "פעולה אוטומטית")) return Result.retry()
+        try {
+            AutoWork.runOnce(ctx) { isStopped }
+        } finally {
+            Jobs.current.set(null)
+        }
+        return Result.success()
+    }
+}
+
+object AutoWork {
+    private const val NAME = "auto"
+    /** Android gives background work about 10 minutes; a big first backup continues on the next run. */
+    private const val BUDGET_MS = 8 * 60_000L
+
+    /** (Re)schedules the run to match the settings; call after changing them. */
+    fun schedule(ctx: Context) {
+        val cfg = BackupConfig(ctx)
+        val pc = cfg.pcReady && cfg.auto
+        val wm = WorkManager.getInstance(ctx)
+        if (!pc && !cfg.autoCollect) {
+            wm.cancelUniqueWork(NAME)
+            return
+        }
+        val c = Constraints.Builder()
+            .setRequiresCharging(true)
+            .setRequiredNetworkType(if (pc) NetworkType.UNMETERED else NetworkType.NOT_REQUIRED)
+            .build()
+        val req = PeriodicWorkRequestBuilder<AutoWorker>(6, TimeUnit.HOURS).setConstraints(c).build()
+        wm.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+    }
+
+    fun runOnce(ctx: Context, stopped: () -> Boolean) {
+        val archive = Archive(ctx)
+        val cfg = BackupConfig(ctx)
+        val deadline = System.currentTimeMillis() + BUDGET_MS
+        val gone = ArrayList<String>()
+        archive.ensure()
+
+        if (cfg.autoCollect) runCatching {
+            val folders = cfg.collectFolders.map { File(it) }.filter { it.isDirectory }.map { d ->
+                val files = d.listFiles()?.filter { it.isFile && Media.isMedia(it) } ?: emptyList()
+                Scanner.Folder(d, d.name, files, files.sumOf { it.length() }, true)
+            }
+            if (folders.isNotEmpty()) {
+                val r = Scanner.move(archive, folders, archive.keepDays, { _, _ -> }, {
+                    stopped() || System.currentTimeMillis() > deadline
+                })
+                gone += r.oldPaths
+            }
+        }
+
+        if (cfg.pcReady && cfg.auto && !stopped()) {
+            try {
+                SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
+                    if (Backup.checkOwner(t, cfg.name, cfg) == Backup.Owner.OTHER_PHONE) {
+                        error("תיקיית הגיבוי „${cfg.name}“ שייכת לטלפון אחר")
+                    }
+                    val r = Backup.run(archive, cfg, t, "pc", { _, _ -> }, stopped, deadline)
+                    if (r.left == 0 && r.failed == 0) {
+                        cfg.lastPc = System.currentTimeMillis()
+                        cfg.lastError = null
+                        Backup.autoDelete(archive, cfg, t, r)
+                        gone += r.deletedPaths
+                    } else if (r.failed > 0) {
+                        cfg.lastError = "${fmtCount(r.failed)} קבצים לא הועתקו"
+                    }
+                }
+            } catch (e: Exception) {
+                cfg.lastError = e.message ?: "אין חיבור למחשב"
+            }
+        }
+
+        if (gone.isNotEmpty()) MediaScannerConnection.scanFile(ctx, gone.toTypedArray(), null, null)
+    }
+}

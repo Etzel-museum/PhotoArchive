@@ -42,6 +42,8 @@ class MediaItem(
     val ym: Int = zoned(time).let { it.year * 100 + it.monthValue }
     /** What the photo shows (Kind bits), -1 = not analysed; filled in by the gallery. */
     @Volatile var kinds: Int = -1
+    /** In the PC backup (same size as when copied); filled in by the gallery. */
+    @Volatile var backedUp: Boolean = false
     val isWhatsApp: Boolean get() = src == Src.WHATSAPP || src == Src.WA_RECEIVED || src == Src.WA_SENT
 }
 

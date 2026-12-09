@@ -15,10 +15,10 @@
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
 
-    <!-- The app does not use the internet. The recognition library (ML Kit) adds these to send Google
-         usage statistics (never photos); removing them, and its reporting backend below, keeps everything offline. -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <!-- Only for the backup to a PC on the home network (the app refuses any address outside it).
+         ML Kit's usage-statistics uploader is removed below, so nothing goes to Google. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- So "open WhatsApp" can find the app on Android 11+. -->
     <queries>

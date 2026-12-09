@@ -11,8 +11,8 @@ android {
         applicationId = "com.davidlevi.photoarchive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = 7
+        versionName = "0.4"
         // The on-device recognition models ship native code; phones only need the ARM builds.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -38,6 +38,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    packaging {
+        // smbj's crypto library ships signing/license files that clash; none are needed at run time.
+        resources.excludes += listOf(
+            "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES",
+            "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA"
+        )
+    }
     kotlinOptions {
         jvmTarget = "17"
     }
@@ -51,4 +58,7 @@ dependencies {
     implementation("com.google.mlkit:image-labeling:17.0.9")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Backup to a shared folder on a home PC (SMB 3, encrypted) and the automatic nightly run.
+    implementation("com.hierynomus:smbj:0.13.0")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }

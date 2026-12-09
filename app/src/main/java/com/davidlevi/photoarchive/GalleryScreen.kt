@@ -34,7 +34,12 @@ class ArchiveLibrary(private val a: MainActivity) : Library {
 }
 
 /** The location filter: everything, archive files, WhatsApp files shown in place, files from a Takeout export. */
-private val PLACES = arrayOf("כל המיקומים", "בארכיון", "בתיקיית וואטסאפ", "הגיע מ-Google Photos")
+private val PLACES = arrayOf(
+    "כל המיקומים", "בארכיון", "בתיקיית וואטסאפ", "הגיע מ-Google Photos", "גובה למחשב", "עוד לא גובה למחשב"
+)
+
+/** Index of "גובה למחשב" in the location filter, for opening the gallery on it. */
+const val PLACE_BACKED_UP = 4
 
 /** A frame as tall as it is wide. */
 class SquareFrame(ctx: Context) : FrameLayout(ctx) {
@@ -46,7 +51,12 @@ class SquareFrame(ctx: Context) : FrameLayout(ctx) {
  * Grid by month with filters (year, photo/video, source, biggest first).
  * Long-press or a month header starts selecting; selected items go to the trash together.
  */
-class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
+class GalleryScreen(
+    a: MainActivity,
+    private val lib: Library,
+    initialPlace: Int = 0,
+    initialGroup: String? = null
+) : Screen(a) {
     private sealed class Row {
         class Header(val label: String, val items: List<MediaItem>) : Row()
         class Cell(val item: MediaItem) : Row()
@@ -63,10 +73,9 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     private var type = 0 // 0 everything, 1 photos, 2 videos
     private var src: Src? = null
     /** null = all; "" = WhatsApp files whose chat is unknown; else a chat name. */
-    private var group: String? = null
-    private var place = 0 // index into PLACES
+    private var group: String? = initialGroup
+    private var place = initialPlace // index into PLACES
     private var kind = 0 // a Kind.CHOICES value
-    private var contentVersion = -1
     private var bySize = false
 
     private val span = 4
@@ -81,6 +90,9 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     private val placeChip = chip { pickPlace() }
     private val kindChip = chip { pickKind() }
     private val sortChip = chip { pickSort() }
+    // Only year, content and "more" sit in the row; the other filters are inside "more".
+    private val moreChip = chip { pickMore() }
+    private val clearChip = chip { clearFilters() }
     private val empty = a.label("", 17f, pal.muted).apply {
         gravity = Gravity.CENTER
         setPadding(a.dpi(32), 0, a.dpi(32), 0)
@@ -127,7 +139,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
             isHorizontalScrollBarEnabled = false
             addView(a.hbox().apply {
                 setPadding(a.dpi(12), 0, a.dpi(12), a.dpi(8))
-                for (c in listOf(yearChip, kindChip, placeChip, typeChip, srcChip, groupChip, sortChip)) {
+                for (c in listOf(yearChip, kindChip, moreChip, clearChip)) {
                     addView(c, lp(WRAP, WRAP).apply { marginEnd = a.dpi(8) })
                 }
             })
@@ -146,7 +158,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     /** [fresh] (the „סריקה“ button): every file is read from the disk again, e.g. before comparing with Google Photos. */
     private fun load(fresh: Boolean = false) {
         subtitle.text = if (fresh) "סורק את כל הקבצים…" else "טוען…"
-        a.async({ lib.load(fresh).also { applyKinds(it) } }) { list ->
+        a.async({ lib.load(fresh).also { applyMarks(it) } }) { list ->
             all = list
             loaded = true
             val paths = list.mapTo(HashSet()) { it.file.path }
@@ -156,17 +168,26 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         }
     }
 
-    /** Back from the content analysis: pick up its new results. */
+    /** Back from the content analysis or a backup: pick up the new marks. */
     override fun onShow() {
-        if (!loaded || a.archive.content.version == contentVersion) return
+        if (!loaded) return
         val list = all
-        a.async({ applyKinds(list) }) { refilter() }
+        a.async({ applyMarks(list) }) { changed -> if (changed) refilter() }
     }
 
-    private fun applyKinds(list: List<MediaItem>) {
+    /** Content kinds and "backed up" for each item; true if any changed. */
+    private fun applyMarks(list: List<MediaItem>): Boolean {
         val c = a.archive.content
-        contentVersion = c.version
-        for (m in list) m.kinds = c.kinds(m)
+        val log = Backup.log(a.archive, "pc")
+        var changed = false
+        for (m in list) {
+            val k = c.kinds(m)
+            val b = log.remote(m.file, m.size) != null
+            if (k != m.kinds || b != m.backedUp) changed = true
+            m.kinds = k
+            m.backedUp = b
+        }
+        return changed
     }
 
     override fun onBack(): Boolean {
@@ -193,6 +214,8 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         1 -> !m.inPlace
         2 -> m.inPlace
         3 -> m.fromGoogle
+        4 -> m.backedUp
+        5 -> !m.backedUp
         else -> true
     }
 
@@ -220,10 +243,12 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         typeChip.text = "${arrayOf("תמונות וסרטונים", "רק תמונות", "רק סרטונים")[type]} ▾"
         srcChip.text = "${src?.he ?: "כל המקורות"} ▾"
         groupChip.text = "${groupLabel(group)} ▾"
-        groupChip.visibility = if (all.any { it.isWhatsApp }) View.VISIBLE else View.GONE
         kindChip.text = "${Kind.CHOICES.first { it.second == kind }.first} ▾"
         placeChip.text = "${PLACES[place]} ▾"
-        placeChip.visibility = if (all.any { it.inPlace || it.fromGoogle }) View.VISIBLE else View.GONE
+        val more = listOf(place != 0, type != 0, src != null, group != null, bySize).count { it }
+        moreChip.text = if (more == 0) "עוד סינונים ▾" else "עוד סינונים ($more) ▾"
+        clearChip.text = "ניקוי ✕"
+        clearChip.visibility = if (more > 0 || year != null || kind != 0) View.VISIBLE else View.GONE
         sortChip.text = "${if (bySize) "הגדולים קודם" else "לפי תאריך"} ▾"
         subtitle.text = "${fmtCount(shown.size)} פריטים · ${fmtSize(shown.sumOf { it.size })}"
 
@@ -299,6 +324,24 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
             .setItems(labels.toTypedArray()) { _, i ->
                 if (i == Kind.CHOICES.size) a.push(ContentScreen(a)) else { kind = Kind.CHOICES[i].second; refilter() }
             }.show()
+    }
+
+    /** The less used filters in one list; each line shows its current choice. */
+    private fun pickMore() {
+        val items = mutableListOf<Pair<String, () -> Unit>>(
+            "מיקום: ${PLACES[place]}" to { pickPlace() },
+            "סוג: ${typeChip.text.removeSuffix(" ▾")}" to { pickType() },
+            "מקור: ${src?.he ?: "כל המקורות"}" to { pickSrc() }
+        )
+        if (all.any { it.isWhatsApp }) items += "קבוצה בוואטסאפ: ${groupLabel(group)}" to { pickGroup() }
+        items += "סדר: ${if (bySize) "הגדולים קודם" else "לפי תאריך"}" to { pickSort() }
+        AlertDialog.Builder(a).setTitle("סינון")
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
+    }
+
+    private fun clearFilters() {
+        year = null; kind = 0; place = 0; type = 0; src = null; group = null; bySize = false
+        refilter()
     }
 
     private fun groupLabel(g: String?) = when (g) {

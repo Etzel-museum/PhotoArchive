@@ -6,11 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.text.InputType
 import android.view.View
-import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Step-by-step move from Google Photos: request a Takeout export, download the parts,
@@ -21,6 +18,8 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
     private val body: LinearLayout
     /** Bumped by every build(), so answers from an older build's background work are dropped. */
     private var gen = 0
+    /** Steps 1–3 fold away once an import was done; this opens them again. */
+    private var showSteps = false
 
     init {
         val (v, b) = a.page("העברה מ-Google Photos")
@@ -59,6 +58,21 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
             pal.text
         ))
 
+        if (!showSteps && a.getSharedPreferences("prefs", 0).getBoolean("takeoutUsed", false)) {
+            card("1–3. בקשת ייצוא והורדה ✓").apply {
+                addView(text("כבר עשית את זה. לייצוא נוסף מגוגל, ההסבר כאן:"))
+                addView(a.label("הצגת ההסבר ▾", 15f, pal.accent, bold = true).apply {
+                    setPadding(0, a.dpi(10), 0, 0)
+                    setOnClickListener { showSteps = true; build() }
+                })
+            }
+        } else steps()
+
+        importCard()
+        progressCard()
+    }
+
+    private fun steps() {
         card("1. בקשת ייצוא מגוגל").apply {
             addView(text(
                 "בדף שנפתח רק Google Photos מסומן. לוחצים „השלב הבא“ בתחתית ובוחרים:\n" +
@@ -88,8 +102,6 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
             ))
         }
 
-        importCard()
-        progressCard()
     }
 
     private fun importCard() {
@@ -127,31 +139,12 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
 
     private fun runImport(parts: List<Takeout.Part>) {
         if (a.busy()) return
-        val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal)
-        val text = a.label("מתחיל…", 15f, pal.text)
-        val cancel = AtomicBoolean(false)
-        val dlg = AlertDialog.Builder(a)
-            .setTitle("מייבא…")
-            .setView(a.vbox().apply {
-                setPadding(a.dpi(24), a.dpi(8), a.dpi(24), 0)
-                addView(text)
-                addView(bar, lp(MATCH, WRAP))
-            })
-            .setCancelable(false)
-            .setNegativeButton("עצירה") { _, _ -> cancel.set(true) }
-            .show()
-        a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val p = a.Progress("מייבא…")
+        val cancel = p.cancel
         a.job("ייבוא מגוגל", {
-            Takeout.import(a.archive, parts, { what, done, total ->
-                a.post {
-                    bar.isIndeterminate = total == 0
-                    if (total > 0) { bar.max = total; bar.progress = done }
-                    text.text = if (total > 0) "$what: ${fmtCount(done)} מתוך ${fmtCount(total)}" else "$what…"
-                }
-            }, { cancel.get() })
-        }) { r ->
-            a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            if (dlg.isShowing) dlg.dismiss()
+            Takeout.import(a.archive, parts, { what, done, total -> p.update(what, done, total) }, { cancel.get() })
+        }, p) { r ->
+            if (r.done.isNotEmpty()) a.getSharedPreferences("prefs", 0).edit().putBoolean("takeoutUsed", true).apply()
             a.rescan(r.done.map { it.file.path })
             val lines = mutableListOf("יובאו לארכיון: ${fmtCount(r.items)} (${fmtSize(r.bytes)})")
             if (r.dups > 0) lines += "כפולים שדולגו (למשל תמונה שמופיעה גם באלבום): ${fmtCount(r.dups)}"
@@ -172,6 +165,7 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
         val g = gen
         a.async({ Takeout.stateOf(a.archive).exports.toList().sortedByDescending { it.first } }) { exports ->
             if (g != gen) return@async
+            if (exports.isNotEmpty()) a.getSharedPreferences("prefs", 0).edit().putBoolean("takeoutUsed", true).apply()
             for ((id, e) in exports) {
                 val c = card("5. בדיקה – ייצוא מ-${Takeout.exportDate(id)}")
                 c.addView(text(
