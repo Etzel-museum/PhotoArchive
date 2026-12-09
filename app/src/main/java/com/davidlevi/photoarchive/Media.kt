@@ -38,6 +38,8 @@ class MediaItem(
 ) {
     /** year*100+month, for month headers and the year filter. */
     val ym: Int = zoned(time).let { it.year * 100 + it.monthValue }
+    /** What the photo shows (Kind bits), -1 = not analysed; filled in by the gallery. */
+    @Volatile var kinds: Int = -1
     val isWhatsApp: Boolean get() = src == Src.WHATSAPP || src == Src.WA_RECEIVED || src == Src.WA_SENT
 }
 

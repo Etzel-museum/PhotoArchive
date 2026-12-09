@@ -65,6 +65,8 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     /** null = all; "" = WhatsApp files whose chat is unknown; else a chat name. */
     private var group: String? = null
     private var place = 0 // index into PLACES
+    private var kind = 0 // a Kind.CHOICES value
+    private var contentVersion = -1
     private var bySize = false
 
     private val span = 4
@@ -77,6 +79,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     private val srcChip = chip { pickSrc() }
     private val groupChip = chip { pickGroup() }
     private val placeChip = chip { pickPlace() }
+    private val kindChip = chip { pickKind() }
     private val sortChip = chip { pickSort() }
     private val empty = a.label("", 17f, pal.muted).apply {
         gravity = Gravity.CENTER
@@ -124,7 +127,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
             isHorizontalScrollBarEnabled = false
             addView(a.hbox().apply {
                 setPadding(a.dpi(12), 0, a.dpi(12), a.dpi(8))
-                for (c in listOf(yearChip, placeChip, typeChip, srcChip, groupChip, sortChip)) {
+                for (c in listOf(yearChip, kindChip, placeChip, typeChip, srcChip, groupChip, sortChip)) {
                     addView(c, lp(WRAP, WRAP).apply { marginEnd = a.dpi(8) })
                 }
             })
@@ -143,7 +146,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
     /** [fresh] (the „סריקה“ button): every file is read from the disk again, e.g. before comparing with Google Photos. */
     private fun load(fresh: Boolean = false) {
         subtitle.text = if (fresh) "סורק את כל הקבצים…" else "טוען…"
-        a.async({ lib.load(fresh) }) { list ->
+        a.async({ lib.load(fresh).also { applyKinds(it) } }) { list ->
             all = list
             loaded = true
             val paths = list.mapTo(HashSet()) { it.file.path }
@@ -151,6 +154,19 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
             refilter()
             if (fresh) a.toast("הסריקה הסתיימה: ${fmtCount(list.size)} פריטים")
         }
+    }
+
+    /** Back from the content analysis: pick up its new results. */
+    override fun onShow() {
+        if (!loaded || a.archive.content.version == contentVersion) return
+        val list = all
+        a.async({ applyKinds(list) }) { refilter() }
+    }
+
+    private fun applyKinds(list: List<MediaItem>) {
+        val c = a.archive.content
+        contentVersion = c.version
+        for (m in list) m.kinds = c.kinds(m)
     }
 
     override fun onBack(): Boolean {
@@ -185,13 +201,15 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         checkYear: Boolean = true,
         checkSrc: Boolean = true,
         checkGroup: Boolean = true,
-        checkPlace: Boolean = true
+        checkPlace: Boolean = true,
+        checkKind: Boolean = true
     ) =
         (!checkYear || year == null || m.ym / 100 == year) &&
             (type == 0 || (type == 2) == m.video) &&
             (!checkSrc || src == null || m.src == src) &&
             (!checkGroup || group == null || (m.isWhatsApp && (m.group ?: "") == group)) &&
-            (!checkPlace || placeMatch(m, place))
+            (!checkPlace || placeMatch(m, place)) &&
+            (!checkKind || Kind.matches(m.kinds, kind))
 
     private fun refilter() {
         shown = all.filter { matches(it) }
@@ -203,6 +221,7 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         srcChip.text = "${src?.he ?: "כל המקורות"} ▾"
         groupChip.text = "${groupLabel(group)} ▾"
         groupChip.visibility = if (all.any { it.isWhatsApp }) View.VISIBLE else View.GONE
+        kindChip.text = "${Kind.CHOICES.first { it.second == kind }.first} ▾"
         placeChip.text = "${PLACES[place]} ▾"
         placeChip.visibility = if (all.any { it.inPlace || it.fromGoogle }) View.VISIBLE else View.GONE
         sortChip.text = "${if (bySize) "הגדולים קודם" else "לפי תאריך"} ▾"
@@ -262,6 +281,24 @@ class GalleryScreen(a: MainActivity, private val lib: Library) : Screen(a) {
         val labels = PLACES.indices.map { p -> "${PLACES[p]} (${fmtCount(base.count { placeMatch(it, p) })})" }
         AlertDialog.Builder(a).setTitle("מיקום")
             .setItems(labels.toTypedArray()) { _, i -> place = i; refilter() }.show()
+    }
+
+    /** Content filter; the last choice opens the analysis, which is also offered while nothing was analysed. */
+    private fun pickKind() {
+        val base = all.filter { matches(it, checkKind = false) }
+        if (all.none { it.kinds >= 0 }) {
+            AlertDialog.Builder(a).setTitle("מיון לפי תוכן")
+                .setMessage("כדי לסנן לפי אנשים, חיות, נוף, אוכל ומסמכים, האפליקציה צריכה קודם לעבור על התמונות. זה נעשה בטלפון עצמו, ובפעם הראשונה לוקח זמן.")
+                .setPositiveButton("להתחיל") { _, _ -> a.push(ContentScreen(a)) }
+                .setNegativeButton("לא עכשיו", null).show()
+            return
+        }
+        val labels = Kind.CHOICES.map { (label, k) -> "$label (${fmtCount(base.count { Kind.matches(it.kinds, k) })})" } +
+            "מיון תמונות חדשות…"
+        AlertDialog.Builder(a).setTitle("תוכן")
+            .setItems(labels.toTypedArray()) { _, i ->
+                if (i == Kind.CHOICES.size) a.push(ContentScreen(a)) else { kind = Kind.CHOICES[i].second; refilter() }
+            }.show()
     }
 
     private fun groupLabel(g: String?) = when (g) {

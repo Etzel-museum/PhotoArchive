@@ -18,6 +18,19 @@ class Archive(ctx: Context) {
     /** Folder lists for fast opening; shared with WhatsApp's folders. Kept in the app's own storage. */
     val dirCache = DirCache(File(ctx.filesDir, "dir-cache.json"))
 
+    private var contentIndex: ContentIndex? = null
+    private var contentFor: String? = null
+
+    /** What each photo shows (people, animals…), from the content analysis. */
+    val content: ContentIndex
+        @Synchronized get() {
+            if (contentFor != root.path) {
+                contentIndex = ContentIndex(File(root, ".content.json"))
+                contentFor = root.path
+            }
+            return contentIndex!!
+        }
+
     var root: File
         get() = File(prefs.getString("root", null) ?: defaultRoot().path)
         set(v) { prefs.edit().putString("root", v.path).apply() }
