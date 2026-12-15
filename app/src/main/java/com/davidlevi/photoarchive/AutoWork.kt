@@ -42,7 +42,7 @@ object AutoWork {
         val cfg = BackupConfig(ctx)
         val pc = cfg.pcReady && cfg.auto
         val wm = WorkManager.getInstance(ctx)
-        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0) {
+        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0 && !cfg.waChatAuto) {
             wm.cancelUniqueWork(NAME)
             return
         }
@@ -72,6 +72,12 @@ object AutoWork {
                 })
                 gone += r.oldPaths
             }
+        }
+
+        // WhatsApp's own nightly chat backup, whenever there is a new one.
+        if (cfg.waChatAuto) for (w in WhatsApp.installs()) {
+            if (stopped() || System.currentTimeMillis() > deadline) break
+            runCatching { WhatsApp.autoCopyBackup(w, archive) }
         }
 
         // Before the PC backup, so the new copies reach the PC in the same run.

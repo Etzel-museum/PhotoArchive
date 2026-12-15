@@ -2,7 +2,8 @@ package com.davidlevi.photoarchive
 
 import android.os.Environment
 import java.io.File
-import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** One WhatsApp data folder on the phone. [root] holds Media/, Databases/ and Backups/. */
 class WaApp(val name: String, val pkg: String, val root: File) {
@@ -21,35 +22,98 @@ object WhatsApp {
         ).filter { File(it.root, "Media").isDirectory || File(it.root, "Databases").isDirectory }
     }
 
-    /** The newest chat backup WhatsApp made on the phone (it makes one every night). */
-    fun latestBackup(w: WaApp): File? =
-        File(w.root, "Databases").listFiles()
-            ?.filter { it.isFile && it.name.startsWith("msgstore") && ".crypt" in it.name }
-            ?.maxByOrNull { it.lastModified() }
+    /**
+     * A chat backup WhatsApp made on the phone: the newest full one, plus any partial
+     * "msgstore-increment-…" files written after it (useless without the full one).
+     */
+    class ChatBackup(val full: File, val increments: List<File>) {
+        val files: List<File> get() = listOf(full) + increments
+        val time: Long = files.maxOf { it.lastModified() }
+        val size: Long = files.sumOf { it.length() }
+        /** Folder name of its copy: when WhatsApp made it. Sorts by time. */
+        val stamp: String = zoned(time).format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm", Locale.US))
+    }
 
-    /** The newest copy this app saved in the archive (a folder named by date). */
-    fun lastCopy(w: WaApp, archive: Archive): File? =
-        File(archive.waBackupDir, w.folder).listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+    private fun isChatFile(name: String) = name.startsWith("msgstore") && ".crypt" in name
+
+    /** True for a full chat backup, false for a partial one or any other file. */
+    fun isFullBackup(name: String) = isChatFile(name) && !name.contains("increment", ignoreCase = true)
+
+    /** The newest chat backup on the phone (WhatsApp makes one every night). */
+    fun latestBackup(w: WaApp): ChatBackup? {
+        val all = File(w.root, "Databases").listFiles()?.filter { it.isFile && isChatFile(it.name) } ?: return null
+        val full = all.filter { isFullBackup(it.name) }.maxByOrNull { it.lastModified() } ?: return null
+        return ChatBackup(full, all.filter { !isFullBackup(it.name) && it.lastModified() > full.lastModified() })
+    }
+
+    /** The finished copies in the archive, one folder each, named by date. */
+    private fun copies(w: WaApp, archive: Archive): List<File> =
+        File(archive.waBackupDir, w.folder).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") } ?: emptyList()
+
+    /** The newest copy this app saved in the archive. */
+    fun lastCopy(w: WaApp, archive: Archive): File? = copies(w, archive).maxByOrNull { it.name }
+
+    /** How many chat-backup copies are kept, on the phone and in each backup. */
+    const val KEEP_COPIES = 3
+
+    /**
+     * Which copies may go, given each one's name and the size of its full backup. Keeps the newest
+     * [KEEP_COPIES], and also any older one more than twice the newest one's size: after WhatsApp is
+     * installed again without restoring, its new, nearly empty backups must not push out the real chats.
+     */
+    fun oldCopies(fullSizes: Map<String, Long>): List<String> {
+        val names = fullSizes.keys.sortedDescending()
+        val newest = fullSizes[names.firstOrNull() ?: return emptyList()] ?: return emptyList()
+        return names.drop(KEEP_COPIES).filter { fullSizes.getValue(it) <= newest * 2 }
+    }
 
     /**
      * Copies the newest chat backup (plus Backups/: contacts, settings, stickers) to
-     * archive/WhatsApp-backup/<folder>/<date>. Keeps the 3 newest copies.
+     * archive/WhatsApp-backup/<folder>/<date and time of the backup>, then drops old copies.
+     * Written under a temporary name first, so a folder with a date is always whole.
      */
     fun copyBackup(w: WaApp, archive: Archive): File {
-        val latest = latestBackup(w) ?: error("לא נמצא גיבוי של וואטסאפ בטלפון")
+        val b = latestBackup(w) ?: error("לא נמצא גיבוי מלא של וואטסאפ בטלפון")
         archive.ensure()
         val base = File(archive.waBackupDir, w.folder)
-        val dest = File(base, LocalDate.now().toString())
-        dest.mkdirs()
-        if (!copyVerified(latest, File(dest, latest.name))) error("ההעתקה נכשלה – אולי אין מספיק מקום")
-        File(w.root, "Backups").listFiles()?.filter { it.isFile }?.forEach {
-            val d = File(dest, "Backups")
-            d.mkdirs()
-            copyVerified(it, File(d, it.name))
+        val dest = File(base, b.stamp)
+        if (dest.isDirectory) return dest // this very backup is already saved
+        val tmp = File(base, ".tmp")
+        tmp.deleteRecursively()
+        tmp.mkdirs()
+        try {
+            for (f in b.files) {
+                val len = f.length()
+                val time = f.lastModified()
+                if (!copyVerified(f, File(tmp, f.name))) error("ההעתקה נכשלה – אולי אין מספיק מקום")
+                if (f.length() != len || f.lastModified() != time) error("וואטסאפ מעדכנת את הגיבוי ברגע זה. כדאי לנסות שוב בעוד כמה דקות.")
+            }
+            File(w.root, "Backups").listFiles()?.filter { it.isFile }?.forEach {
+                val d = File(tmp, "Backups")
+                d.mkdirs()
+                runCatching { copyVerified(it, File(d, it.name)) }
+            }
+            if (!tmp.renameTo(dest)) error("ההעתקה נכשלה")
+        } finally {
+            tmp.deleteRecursively()
         }
-        base.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.name }?.drop(3)
-            ?.forEach { it.deleteRecursively() }
+        val sizes = HashMap<String, Long>()
+        for (c in copies(w, archive)) {
+            val full = c.listFiles()?.filter { isFullBackup(it.name) }?.maxOfOrNull { it.length() } ?: continue
+            sizes[c.name] = full
+        }
+        for (n in oldCopies(sizes)) if (n != dest.name) File(base, n).deleteRecursively()
         return dest
+    }
+
+    /** For the automatic run: saves the newest chat backup if it isn't saved yet, is finished, and fits. */
+    fun autoCopyBackup(w: WaApp, archive: Archive) {
+        val b = latestBackup(w) ?: return
+        if (b.stamp <= (lastCopy(w, archive)?.name ?: "")) return
+        // Maybe still being written; the next run takes it.
+        if (System.currentTimeMillis() - b.time < 10 * 60_000L) return
+        if (archive.root.usableSpace < b.size + RESERVE) return
+        copyBackup(w, archive)
     }
 
     private fun mediaDirs(w: WaApp): List<File> =

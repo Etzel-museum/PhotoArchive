@@ -169,14 +169,24 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
         val c = card("גיבוי הצ'אטים")
         c.addView(text(
             "וואטסאפ שומרת כל לילה גיבוי של כל הצ'אטים בזיכרון הטלפון. אם מוחקים את וואטסאפ, הגיבוי הזה נמחק איתה – " +
-                "לכן כדאי לשמור ממנו עותק בארכיון."
+                "לכן כדאי לשמור ממנו עותק בארכיון. נשמרים ${WhatsApp.KEEP_COPIES} העותקים האחרונים, גם בטלפון וגם בגיבוי למחשב."
         ))
         val status = text("בודק…", pal.text)
         c.addView(status)
+        c.addView(CheckBox(a).apply {
+            text = "לשמור לבד כל גיבוי חדש (כשהטלפון בטעינה)"
+            textSize = 16f
+            setTextColor(pal.text)
+            isChecked = cfg.waChatAuto
+            setOnCheckedChangeListener { _, on ->
+                cfg.waChatAuto = on
+                AutoWork.schedule(a)
+            }
+        })
         a.async({ WhatsApp.latestBackup(w) to WhatsApp.lastCopy(w, a.archive) }) { (latest, copy) ->
-            status.text = (if (latest == null) "לא נמצא גיבוי בטלפון."
-            else "הגיבוי האחרון בטלפון: ${fmtDateTime(latest.lastModified())} · ${fmtSize(latest.length())}") +
-                "\n" + (if (copy == null) "עדיין לא נשמר עותק בארכיון." else "עותק אחרון בארכיון: ${copy.name}")
+            status.text = (if (latest == null) "לא נמצא גיבוי מלא בטלפון."
+            else "הגיבוי האחרון בטלפון: ${fmtDateTime(latest.time)} · ${fmtSize(latest.size)}") +
+                "\n" + (if (copy == null) "עדיין לא נשמר עותק בארכיון." else "עותק אחרון בארכיון: ${copyLabel(copy.name)}")
             if (latest == null) return@async
             c.addView(a.button("שמירת עותק בארכיון", pal, pal.accentFill) {
                 if (a.busy()) return@button
@@ -197,14 +207,22 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
         }
     }
 
+    /** "2026-12-15_02-00" -> "15.12.2026 02:00"; copies from older versions are named by date only. */
+    private fun copyLabel(name: String): String {
+        val m = Regex("(\\d{4})-(\\d{2})-(\\d{2})(?:_(\\d{2})-(\\d{2}))?").matchEntire(name) ?: return name
+        val (y, mo, d, h, mi) = m.destructured
+        return "${d.toInt()}.${mo.toInt()}.$y" + if (h.isEmpty()) "" else " $h:$mi"
+    }
+
     private fun restoreHelp(w: WaApp) {
         AlertDialog.Builder(a).setTitle("שחזור מהעותק")
             .setMessage(
                 "1. מתקינים את וואטסאפ, אבל עדיין לא פותחים אותה.\n" +
-                    "2. מעתיקים את הקובץ שמתחיל ב-msgstore מהתיקייה\n${a.archive.waBackupDir.path}/${w.folder}/<תאריך>\n" +
+                    "2. מעתיקים את הקבצים שמתחילים ב-msgstore מהתיקייה\n${a.archive.waBackupDir.path}/${w.folder}/<תאריך>\n" +
                     "אל התיקייה\n${w.root.path}/Databases\n" +
-                    "(אם שם הקובץ כולל תאריך, משנים אותו ל-msgstore.db.crypt עם אותו מספר בסוף.)\n" +
-                    "3. פותחים את וואטסאפ ומאמתים את מספר הטלפון. וואטסאפ תציע לשחזר מהגיבוי."
+                    "(אם בשם הקובץ יש תאריך ואין בו המילה increment, משנים אותו ל-msgstore.db.crypt עם אותו מספר בסוף.)\n" +
+                    "3. פותחים את וואטסאפ ומאמתים את מספר הטלפון. וואטסאפ תציע לשחזר מהגיבוי.\n\n" +
+                    "אם הופעל בוואטסאפ גיבוי מוצפן מקצה לקצה, צריך גם את הסיסמה או המפתח שלו."
             )
             .setPositiveButton("הבנתי", null).show()
     }

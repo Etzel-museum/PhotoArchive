@@ -24,8 +24,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Where a backup goes: a shared folder on a PC, or a disk plugged into the phone.
  * Paths are relative and use "/". A target only ever creates files: photos are never deleted or
- * replaced there. The only exceptions are the backup's own small files (.owner, .meta/) and its
- * unfinished ".part" files.
+ * replaced there. The only exceptions are the backup's own small files (.owner, .meta/), its
+ * unfinished ".part" files, and old copies of WhatsApp's chat backup ([deleteChatFile]).
  */
 abstract class BackupTarget : Closeable {
     abstract val label: String
@@ -39,6 +39,25 @@ abstract class BackupTarget : Closeable {
     protected abstract fun rename(from: String, to: String, replace: Boolean): Boolean
     protected abstract fun deletePart(path: String)
     protected abstract fun setTime(path: String, time: Long)
+    protected abstract fun delete(path: String)
+    /** Removes the folder only if it is empty. */
+    protected abstract fun removeEmptyDir(path: String)
+
+    private fun isChatPath(path: String) = path.split('/').let { it.size > 3 && it[1] == Backup.CHATS && ".." !in it }
+
+    /** Deletes a file of an old chat-backup copy; refuses any other path, or a file of another size. True if it's gone. */
+    fun deleteChatFile(path: String, expected: Long): Boolean {
+        if (!isChatPath(path)) return false
+        val now = size(path)
+        if (now < 0) return true
+        if (now != expected) return false
+        delete(path)
+        return size(path) < 0
+    }
+
+    fun removeEmptyChatDir(path: String) {
+        if (isChatPath(path)) runCatching { removeEmptyDir(path) }
+    }
 
     /**
      * Copies [src] to [path]: written under a temporary name, read back and compared byte for byte,
@@ -118,6 +137,8 @@ class FileTarget(private val base: File, override val label: String) : BackupTar
     }
     override fun deletePart(path: String) { if (path.endsWith(".part")) f(path).delete() }
     override fun setTime(path: String, time: Long) { f(path).setLastModified(time) }
+    override fun delete(path: String) { f(path).delete() }
+    override fun removeEmptyDir(path: String) { f(path).delete() } // fails on a folder that isn't empty
     override fun close() {}
 }
 
@@ -196,6 +217,9 @@ class SmbTarget private constructor(
             SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
         ).use { it.setFileInformation(FileBasicInformation(t, t, t, t, 0L)) }
     }
+
+    override fun delete(path: String) { share.rm(p(path)) }
+    override fun removeEmptyDir(path: String) { if (share.folderExists(p(path))) share.rmdir(p(path), false) }
 
     override fun close() {
         runCatching { share.close() }

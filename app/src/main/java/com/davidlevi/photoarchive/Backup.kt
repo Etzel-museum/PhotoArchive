@@ -74,6 +74,11 @@ class BackupConfig(ctx: Context) {
         get() = p.getStringSet("waCopyGroups", emptySet()) ?: emptySet()
         set(v) { p.edit().putStringSet("waCopyGroups", v).apply() }
 
+    /** Save WhatsApp's nightly chat backup in the archive by itself. */
+    var waChatAuto: Boolean
+        get() = p.getBoolean("waChatAuto", true)
+        set(v) { p.edit().putBoolean("waChatAuto", v).apply() }
+
     /** Delete from the phone what is safely on the PC: 0 off, 1 chosen WhatsApp groups, 2 all of WhatsApp, 3 everything. */
     var deleteMode: Int
         get() = p.getInt("deleteMode", 0)
@@ -146,6 +151,9 @@ class BackupLog(private val file: File) {
 object Backup {
     /** Top folder for disk backups; on the PC the shared folder itself plays this part. */
     const val DISK_FOLDER = "גיבוי משפחתי"
+
+    /** Folder of the chat-backup copies inside a backup: the only place where old files are deleted. */
+    const val CHATS = "גיבוי צ'אטים"
 
     /** The largest file a FAT32 disk can hold is one byte under 4 GB. */
     private const val FAT32_MAX = 4L shl 30
@@ -231,6 +239,10 @@ object Backup {
      */
     fun items(archive: Archive, cfg: BackupConfig, withCopied: Boolean = false): List<Item> {
         val out = ArrayList<Item>()
+        // First, so a long photo backup never keeps the chats waiting. ".tmp" is a copy that never finished.
+        archive.waBackupDir.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile }.forEach { f ->
+            out += Item(f, f.length(), f.lastModified(), "$CHATS/" + f.path.removePrefix(archive.waBackupDir.path + "/"), null)
+        }
         for (m in archive.items(fresh = true)) out += Item(m.file, m.size, m.time, "ארכיון/" + archive.rel(m.file), m)
         if (cfg.includeWa || withCopied) for (w in WhatsApp.installs()) {
             val media = File(w.root, "Media")
@@ -240,9 +252,6 @@ object Backup {
                     out += Item(m.file, m.size, m.time, "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/"), m)
                 }
             }
-        }
-        archive.waBackupDir.walkTopDown().filter { it.isFile }.forEach { f ->
-            out += Item(f, f.length(), f.lastModified(), "גיבוי צ'אטים/" + f.path.removePrefix(archive.waBackupDir.path + "/"), null)
         }
         return out
     }
@@ -326,6 +335,7 @@ object Backup {
             }
         }
         progress(todo.size, todo.size)
+        if (r.left == 0 && r.failed == 0) runCatching { pruneChats(t, name, log) }
         log.save()
         // The archive's own records (dates, groups, content), so a restore has them too.
         for (meta in listOf(".index.json", ".wa-groups.json", ".content.json", ".takeout.json", ".backup-wa.json")) {
@@ -333,6 +343,34 @@ object Backup {
             if (f.isFile) runCatching { t.mkdirs("$name/.meta"); t.writeText("$name/.meta/$meta", f.readText()) }
         }
         return r
+    }
+
+    /**
+     * Deletes old chat-backup copies from the backup, by the same rule as on the phone. Only files this
+     * phone wrote there (they are in [log]) and no longer has, and only once the copies that stay are
+     * checked to really be there.
+     */
+    private fun pruneChats(t: BackupTarget, name: String, log: BackupLog) {
+        val prefix = "$name/$CHATS/"
+        // "<WhatsApp folder>/<date>" -> its files
+        val copies = log.entries().filter { it.third.startsWith(prefix) }
+            .groupBy { it.third.removePrefix(prefix).split('/').take(2).joinToString("/") }
+        for ((folder, dates) in copies.keys.groupBy { it.substringBefore('/') }) {
+            val sizes = HashMap<String, Long>()
+            for (d in dates) {
+                val full = copies.getValue(d).filter { WhatsApp.isFullBackup(it.third.substringAfterLast('/')) }
+                // A copy whose full backup is missing there doesn't count as one of those kept.
+                if (full.isEmpty() || full.any { t.size(it.third) != it.second }) continue
+                sizes[d.substringAfter('/')] = full.maxOf { it.second }
+            }
+            for (old in WhatsApp.oldCopies(sizes)) {
+                val files = copies.getValue("$folder/$old")
+                if (files.any { File(it.first).exists() }) continue
+                for ((phone, size, remote) in files) if (t.deleteChatFile(remote, size)) log.forget(File(phone))
+                t.removeEmptyChatDir("$prefix$folder/$old/Backups")
+                t.removeEmptyChatDir("$prefix$folder/$old")
+            }
+        }
     }
 
     /** Puts one file in the backup; returns its path there, or null if it failed. */
