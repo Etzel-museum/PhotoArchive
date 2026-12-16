@@ -96,10 +96,10 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun confirmCopy(w: WaApp, groups: Set<String>?) {
-        a.async({ WhatsApp.notCopied(w, a.archive, groups) }) { todo ->
+        a.waiting("בודק מה עוד לא שמור בארכיון…", { WhatsApp.notCopied(w, a.archive, groups) }) { todo ->
             if (todo.isEmpty()) {
                 AlertDialog.Builder(a).setMessage("הכול כבר שמור בארכיון ✓").setPositiveButton("אישור", null).show()
-                return@async
+                return@waiting
             }
             val bytes = todo.sumOf { it.size }
             val free = a.archive.root.usableSpace
@@ -190,8 +190,9 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
             if (latest == null) return@async
             c.addView(a.button("שמירת עותק בארכיון", pal, pal.accentFill) {
                 if (a.busy()) return@button
-                status.text = "מעתיק…"
-                a.job("העתקת גיבוי וואטסאפ", { WhatsApp.copyBackup(w, a.archive) }) {
+                val p = a.Progress("גיבוי הצ'אטים", canStop = false)
+                p.update("מעתיק לארכיון ובודק את העותק (${fmtSize(latest.size)})", 0, 0)
+                a.job("העתקת גיבוי וואטסאפ", { WhatsApp.copyBackup(w, a.archive) }, p) {
                     a.toast("העותק נשמר")
                     build()
                 }
@@ -244,14 +245,11 @@ class WhatsAppScreen(a: MainActivity) : Screen(a) {
 
     /** WhatsApp files that also sit in the archive (e.g. from Google Photos): the WhatsApp copy can go. */
     private fun findCopies(w: WaApp) {
-        val wait = AlertDialog.Builder(a).setMessage("משווה את קובצי וואטסאפ לארכיון…").setCancelable(false).show()
-        a.async({ runCatching { WhatsApp.archivedCopies(w, a.archive) } }) { r ->
-            wait.dismiss()
-            val copies = r.getOrElse { a.toast("שגיאה: ${it.message}"); return@async }
+        a.waiting("משווה את קובצי וואטסאפ לארכיון…", { WhatsApp.archivedCopies(w, a.archive) }) { copies ->
             if (copies.isEmpty()) {
                 AlertDialog.Builder(a).setMessage("אין בתיקיית וואטסאפ קבצים שכבר שמורים בארכיון.")
                     .setPositiveButton("אישור", null).show()
-                return@async
+                return@waiting
             }
             val bytes = copies.sumOf { it.size }
             AlertDialog.Builder(a).setTitle("כפולים")

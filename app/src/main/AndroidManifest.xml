@@ -15,10 +15,13 @@
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
 
-    <!-- Only for the backup to a PC on the home network (the app refuses any address outside it).
+    <!-- For the backup to a PC on the home network (it refuses any address outside it), and for the app's own
+         update from GitHub, only when the user taps "check for update".
          ML Kit's usage-statistics uploader is removed below, so nothing goes to Google. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- The in-app update hands the downloaded file to Android's installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- So "open WhatsApp" can find the app on Android 11+. -->
     <queries>

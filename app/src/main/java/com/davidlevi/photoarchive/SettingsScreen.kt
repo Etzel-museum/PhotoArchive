@@ -31,7 +31,12 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         body = b
     }
 
-    override fun onShow() = build()
+    override fun onShow() {
+        build()
+        val f = waitingApk ?: return
+        waitingApk = null
+        if (Updater.canInstall(a)) install(f)
+    }
 
     private fun section(title: String): LinearLayout {
         val c = a.card()
@@ -64,14 +69,60 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             trashInfo.text = if (t.count == 0) "סל המחזור ריק."
             else "${fmtCount(t.count)} פריטים · ${fmtSize(t.bytes)}\nנמחקים סופית ${Archive.TRASH_DAYS} יום אחרי המחיקה."
             if (t.count == 0) return@async
-            trash.addView(a.button("שחזור הכול", pal) { restoreAll() }, lp(MATCH, WRAP).apply { topMargin = a.dpi(10) })
+            trash.addView(a.button("פתיחה ושחזור", pal, pal.accentFill) { a.push(TrashScreen(a)) }, lp(MATCH, WRAP).apply {
+                topMargin = a.dpi(10)
+            })
             trash.addView(a.button("ריקון עכשיו", pal, pal.dangerFill) { confirmEmpty(t) }, lp(MATCH, WRAP).apply {
                 topMargin = a.dpi(8)
             })
         }
 
-        val version = runCatching { a.packageManager.getPackageInfo(a.packageName, 0).versionName }.getOrNull() ?: ""
-        body.addView(a.label("גרסה $version", 13f, pal.muted).apply { setPadding(0, a.dpi(16), 0, 0) })
+        section("גרסה ${Updater.installedName(a)}").apply {
+            addView(a.label("האפליקציה מתחברת לאינטרנט כדי לחפש עדכון רק כשלוחצים כאן.", 15f, pal.text2))
+            addView(a.button("בדיקת עדכון", pal) { checkUpdate() }, lp(MATCH, WRAP).apply { topMargin = a.dpi(10) })
+        }
+    }
+
+    // ---- update ----
+
+    /** Downloaded and waiting for the "install unknown apps" permission. */
+    private var waitingApk: File? = null
+
+    private fun checkUpdate() {
+        a.waiting("מחפש עדכון…", { Updater.latest() }) { r ->
+            if (r.code <= Updater.installedCode(a)) {
+                AlertDialog.Builder(a).setMessage("הגרסה שמותקנת היא העדכנית ביותר ✓").setPositiveButton("אישור", null).show()
+                return@waiting
+            }
+            AlertDialog.Builder(a).setTitle("יש גרסה חדשה: ${r.name}")
+                .setMessage((if (r.notes.isEmpty()) "" else "${r.notes}\n\n") + "גודל ההורדה: ${fmtSize(r.size)}. עדיף ב-WiFi.")
+                .setPositiveButton("הורדה") { _, _ -> download(r) }
+                .setNegativeButton("לא עכשיו", null).show()
+        }
+    }
+
+    private fun download(r: Updater.Release) {
+        if (a.busy()) return
+        val p = a.Progress("מוריד את גרסה ${r.name}…")
+        a.job("הורדת עדכון", {
+            Updater.download(a, r, { d, t -> p.update("הורדו (MB)", d, t) }, { p.cancel.get() })
+        }, p) { f ->
+            if (f == null) return@job
+            AlertDialog.Builder(a).setTitle("העדכון מוכן להתקנה")
+                .setMessage("התמונות וההגדרות נשמרות. האפליקציה תיסגר בזמן ההתקנה, ואחריה פותחים אותה שוב.")
+                .setPositiveButton("התקנה") { _, _ -> install(f) }
+                .setNegativeButton("לא עכשיו", null).show()
+        }
+    }
+
+    private fun install(f: File) {
+        // The installation closes the app, so not in the middle of a backup or a move.
+        if (a.busy()) return
+        if (Updater.canInstall(a)) { Updater.install(a, f); return }
+        AlertDialog.Builder(a).setTitle("אישור חד-פעמי")
+            .setMessage("כדי לעדכן מכאן, אנדרואיד מבקש אישור פעם אחת. במסך שייפתח הדליקו את האפשרות וחזרו לכאן.")
+            .setPositiveButton("המשך") { _, _ -> waitingApk = f; Updater.askPermission(a) }
+            .setNegativeButton("ביטול", null).show()
     }
 
     private fun changeLocation() {
@@ -100,20 +151,12 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             }.show()
     }
 
-    private fun restoreAll() {
-        a.async({ a.archive.restoreAll() }) { paths ->
-            a.rescan(paths)
-            a.toast("שוחזרו ${fmtCount(paths.size)} פריטים")
-            build()
-        }
-    }
-
     private fun confirmEmpty(t: Archive.TrashInfo) {
         AlertDialog.Builder(a)
             .setTitle("ריקון סל המחזור")
             .setMessage("${fmtCount(t.count)} פריטים (${fmtSize(t.bytes)}) יימחקו לצמיתות. אי אפשר לבטל את זה.")
             .setPositiveButton("מחיקה לצמיתות") { _, _ ->
-                a.async({ a.archive.emptyTrash() }) {
+                a.waiting("מוחק…", { a.archive.emptyTrash() }) {
                     a.toast("סל המחזור רוקן")
                     build()
                 }

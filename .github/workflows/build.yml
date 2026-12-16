@@ -31,8 +31,28 @@ jobs:
 
       - name: Collect release files
         run: |
+          set -eu
           mkdir out
-          cp app/build/outputs/apk/debug/app-debug.apk out/PhotoArchive.apk
+          src=app/build/outputs/apk/debug
+          cp $src/app-universal-debug.apk out/PhotoArchive.apk
+          cp $src/app-arm64-v8a-debug.apk out/PhotoArchive-arm64.apk
+          cp $src/app-armeabi-v7a-debug.apk out/PhotoArchive-arm32.apk
+          # Each APK must hold exactly the processors it is meant for.
+          abis() { unzip -Z1 "$1" 'lib/*' | cut -d/ -f2 | sort -u | xargs; }
+          test "$(abis out/PhotoArchive.apk)" = "arm64-v8a armeabi-v7a"
+          test "$(abis out/PhotoArchive-arm64.apk)" = "arm64-v8a"
+          test "$(abis out/PhotoArchive-arm32.apk)" = "armeabi-v7a"
+          # What the app's "check for update" button reads.
+          entry() { jq -n --arg n "$1" --argjson s "$(stat -c %s "out/$1")" --arg h "$(sha256sum "out/$1" | cut -d' ' -f1)" '{name: $n, size: $s, sha256: $h}'; }
+          jq -n \
+            --argjson meta "$(jq '.elements[0] | {versionCode, versionName}' $src/output-metadata.json)" \
+            --rawfile notes whatsnew.txt \
+            --argjson a64 "$(entry PhotoArchive-arm64.apk)" \
+            --argjson a32 "$(entry PhotoArchive-arm32.apk)" \
+            --argjson uni "$(entry PhotoArchive.apk)" \
+            '$meta + {notes: $notes, files: {"arm64-v8a": $a64, "armeabi-v7a": $a32, universal: $uni}}' > out/version.json
+          cat out/version.json
+          ls -l out
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -47,5 +67,5 @@ jobs:
           tag_name: latest
           name: ארכיון תמונות – גרסה עדכנית
           body: התקנה - הורד/י את PhotoArchive.apk לטלפון ופתח/י אותו כדי להתקין.
-          files: out/PhotoArchive.apk
+          files: out/*
           make_latest: true

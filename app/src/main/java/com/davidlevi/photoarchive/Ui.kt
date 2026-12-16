@@ -1,10 +1,12 @@
 package com.davidlevi.photoarchive
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -58,8 +60,14 @@ fun Context.button(text: String, pal: Palette, fill: Int? = null, onClick: () ->
         background = if (fill != null) roundRect(fill, dp(14f))
         else roundRect(pal.card, dp(14f), pal.line, dpi(1))
         setPadding(dpi(16), dpi(14), dpi(16), dpi(14))
+        ripple(dp(14f))
         setOnClickListener { onClick() }
     }
+
+/** Shows every touch at once, also when the action behind it takes a moment. */
+fun View.ripple(radiusPx: Float) {
+    foreground = RippleDrawable(ColorStateList.valueOf(0x40888888), null, roundRect(Color.WHITE, radiusPx))
+}
 
 fun roundRect(color: Int, radiusPx: Float, strokeColor: Int = Color.TRANSPARENT, strokePx: Int = 0) =
     GradientDrawable().apply {

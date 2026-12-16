@@ -11,10 +11,19 @@ android {
         applicationId = "com.davidlevi.photoarchive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.4.3"
-        // The on-device recognition models ship native code; phones only need the ARM builds.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        versionCode = 11
+        versionName = "0.4.4"
+    }
+
+    // The recognition models ship native code for each processor: one small APK per ARM type for the
+    // in-app update, and one with both for the first installation.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
     }
 
     // Fixed, committed keystore so every CI build is signed with the same key and
@@ -39,6 +48,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     packaging {
+        // The universal APK would otherwise also carry the emulator (x86) builds.
+        jniLibs.excludes += listOf("**/x86/*.so", "**/x86_64/*.so")
         // smbj's crypto library ships signing/license files that clash; none are needed at run time.
         resources.excludes += listOf(
             "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES",

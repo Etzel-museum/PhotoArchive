@@ -292,8 +292,13 @@ class Archive private constructor(ctx: Context) {
 
     private fun writeTrash(o: JSONObject) {
         trashDir.mkdirs()
-        trashIndexFile.writeText(o.toString())
+        val tmp = File(trashDir, ".index.tmp")
+        tmp.writeText(o.toString())
+        tmp.renameTo(trashIndexFile)
     }
+
+    private fun trashFiles(): List<File> =
+        trashDir.listFiles()?.filter { it.isFile && it.name != trashIndexFile.name && !it.name.startsWith(".") } ?: emptyList()
 
     /** Moves the files to the trash (archive files and WhatsApp files alike). Returns how many moved. */
     @Synchronized
@@ -319,44 +324,73 @@ class Archive private constructor(ctx: Context) {
 
     @Synchronized
     fun trashInfo(): TrashInfo {
-        val files = trashDir.listFiles()?.filter { it.isFile && it.name != trashIndexFile.name } ?: emptyList()
+        val files = trashFiles()
         return TrashInfo(files.size, files.sumOf { it.length() })
     }
 
-    /** Puts every trashed file back where it was. Returns the restored paths. */
+    /** One file in the trash: [name] is its name there, [item] shows it with its original date and source. */
+    class Trashed(val name: String, val deletedAt: Long, val item: MediaItem)
+
+    /** When a trashed file was deleted, and its original name ("<time>_<name>"). */
+    private fun stampOf(f: File): Long = f.name.substringBefore('_').toLongOrNull() ?: 0L
+    private fun origName(f: File): String = f.name.substringAfter('_')
+
+    /** What is in the trash, last deleted first. */
     @Synchronized
-    fun restoreAll(): List<String> {
+    fun trashed(): List<Trashed> {
+        val t = readTrash()
+        return trashFiles().map { f ->
+            val e = t.optJSONObject(f.name)
+            val time = e?.optLong("t")?.takeIf { it != 0L } ?: Media.dateFromName(origName(f)) ?: f.lastModified()
+            val src = if (e != null) Src.of(e.optString("s")) else Media.sourceOf(File(origName(f)))
+            Trashed(f.name, stampOf(f), MediaItem(f, time, src, Media.isVideo(f), f.length(), fromGoogle = e?.optBoolean("g") == true))
+        }.sortedByDescending { it.deletedAt }
+    }
+
+    /**
+     * Puts the trashed files [names] back where they were. One whose record was lost goes into the
+     * archive by its date. Returns the restored paths.
+     */
+    @Synchronized
+    fun restore(names: Set<String>): List<String> {
         ensure()
         val t = readTrash()
         val out = ArrayList<String>()
-        for (name in t.keys().asSequence().toList()) {
-            val e = t.getJSONObject(name)
-            val f = File(trashDir, name)
-            if (!f.exists()) { t.remove(name); continue }
-            val orig = File(e.getString("p"))
+        for (x in trashed()) {
+            if (x.name !in names) continue
+            val f = x.item.file
+            val orig = t.optJSONObject(x.name)?.optString("p")?.takeIf { it.isNotEmpty() }?.let { File(it) }
+                ?: File(dirFor(x.item.time), origName(f))
             val dir = orig.parentFile ?: continue
             dir.mkdirs()
             val dest = freeName(dir, orig.name)
             if (!moveFile(f, dest)) continue
-            t.remove(name)
+            t.remove(x.name)
             out += dest.path
-            if (dest.path.startsWith(root.path + "/")) index[rel(dest)] = Entry(e.getLong("t"), Src.of(e.optString("s")), e.optBoolean("g"))
+            if (dest.path.startsWith(root.path + "/")) index[rel(dest)] = Entry(x.item.time, x.item.src, x.item.fromGoogle)
         }
         writeTrash(t)
         saveIndex()
         return out
     }
 
+    /** Permanently deletes the trashed files [names]. Returns how many. */
+    @Synchronized
+    fun deleteTrashed(names: Set<String>): Int {
+        val t = readTrash()
+        var n = 0
+        for (f in trashFiles()) if (f.name in names && f.delete()) { t.remove(f.name); n++ }
+        writeTrash(t)
+        return n
+    }
+
     /** Permanently deletes trashed files that were trashed before [before] (default: all). */
     @Synchronized
     fun emptyTrash(before: Long = Long.MAX_VALUE) {
-        val files = trashDir.listFiles() ?: return
+        val files = trashFiles()
+        if (files.isEmpty()) return
         val t = readTrash()
-        for (f in files) {
-            if (f.name == trashIndexFile.name) continue
-            val stamp = f.name.substringBefore('_').toLongOrNull() ?: 0L
-            if (stamp < before && f.delete()) t.remove(f.name)
-        }
+        for (f in files) if (stampOf(f) < before && f.delete()) t.remove(f.name)
         writeTrash(t)
     }
 

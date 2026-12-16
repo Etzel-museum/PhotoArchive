@@ -16,12 +16,15 @@ import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.max
 
-/** One photo/video full screen. Swipe to the next/previous one; videos open in the phone's player. */
+/**
+ * One photo/video full screen. Swipe to the next/previous one; videos open in the phone's player.
+ * Without [onDeleted] it only shows (the trash): no delete button.
+ */
 class ViewerScreen(
     a: MainActivity,
     private val items: MutableList<MediaItem>,
     private var pos: Int,
-    private val onDeleted: (MediaItem) -> Unit
+    private val onDeleted: ((MediaItem) -> Unit)?
 ) : Screen(a) {
     private val image = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val play = a.label("▶", 38f, Color.WHITE).apply {
@@ -50,7 +53,7 @@ class ViewerScreen(
             setBackgroundColor(0x66000000)
             setPadding(a.dpi(8), a.dpi(8), a.dpi(8), a.dpi(8))
             addView(darkButton("שיתוף") { a.share(listOf(items[pos])) }, lp(0, WRAP, 1f))
-            addView(darkButton("מחיקה") { confirmDelete() }, lp(0, WRAP, 1f))
+            if (onDeleted != null) addView(darkButton("מחיקה") { confirmDelete() }, lp(0, WRAP, 1f))
         }, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
     }
 
@@ -112,7 +115,7 @@ class ViewerScreen(
                     if (n == 0) { a.toast("המחיקה נכשלה"); return@async }
                     a.rescan(listOf(m.file.path))
                     items.removeAt(pos)
-                    onDeleted(m)
+                    onDeleted?.invoke(m)
                     show()
                 }
             }

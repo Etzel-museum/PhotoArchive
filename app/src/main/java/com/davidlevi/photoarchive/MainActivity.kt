@@ -109,7 +109,7 @@ class MainActivity : Activity() {
 
     private fun start() {
         stack.clear()
-        async({ archive.ensure(); archive.purgeTrash(); Takeout.backfillGoogleMarks(archive) }) {}
+        async({ archive.ensure(); archive.purgeTrash(); Updater.cleanup(this); Takeout.backfillGoogleMarks(archive) }) {}
         AutoWork.schedule(this)
         push(HomeScreen(this))
     }
@@ -151,6 +151,15 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Like [async], with a "please wait" window from the tap until it ends, so the tap never looks ignored. */
+    fun <T> waiting(message: String, work: () -> T, done: (T) -> Unit) {
+        val wait = AlertDialog.Builder(this).setMessage(message).setCancelable(false).show()
+        async({ runCatching(work) }) { r ->
+            wait.dismiss()
+            r.onSuccess(done).onFailure { toast("שגיאה: ${it.message}") }
+        }
+    }
+
     /** True (after telling the user) if another heavy job is running; check before showing its dialog. */
     fun busy(): Boolean {
         val j = Jobs.current.get() ?: return false
@@ -176,7 +185,7 @@ class MainActivity : Activity() {
     }
 
     /** A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open. */
-    inner class Progress(title: String) {
+    inner class Progress(title: String, canStop: Boolean = true) {
         val cancel = AtomicBoolean(false)
         private val text = label("מתחיל…", 15f, pal.text)
         private val bar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
@@ -188,7 +197,7 @@ class MainActivity : Activity() {
                 addView(bar, lp(MATCH, WRAP))
             })
             .setCancelable(false)
-            .setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר אחרי הקובץ הנוכחי…") }
+            .apply { if (canStop) setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר אחרי הקובץ הנוכחי…") } }
             .show()
 
         init {
@@ -284,7 +293,8 @@ class PermissionScreen(a: MainActivity) : Screen(a) {
         view = v
         body.addView(a.label(
             "כדי לסדר את התמונות והסרטונים, האפליקציה צריכה גישה לקבצים בטלפון.\n\n" +
-                "שום דבר לא נשלח לאינטרנט. האפליקציה מתחברת רק למחשב בבית, ורק אם תגדירו גיבוי אליו.\n\n" +
+                "שום תמונה לא נשלחת לאינטרנט. האפליקציה מתחברת רק למחשב בבית, אם תגדירו גיבוי אליו, " +
+                "ולאתר ההורדות שלה, רק כשלוחצים על „בדיקת עדכון“.\n\n" +
                 "במסך שייפתח, הדליקו את „גישה לכל הקבצים“ (או „אפשר ניהול של כל הקבצים“) וחזרו לכאן.",
             18f, pal.text
         ))

@@ -39,6 +39,7 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             addView(a.label(title, 21f, pal.text, bold = true))
             addView(a.label(sub, 14f, pal.muted))
             layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = a.dpi(10) }
+            ripple(a.dp(16f))
             setOnClickListener { onClick() }
         }
 
