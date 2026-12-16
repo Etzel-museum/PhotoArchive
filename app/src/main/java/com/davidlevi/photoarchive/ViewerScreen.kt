@@ -73,7 +73,7 @@ class ViewerScreen(
     }
     private val ticker = Runnable { tick() }
 
-    private val top = a.hbox().apply {
+    private val topBar = a.hbox().apply {
         setBackgroundColor(0x66000000)
         setPaddingRelative(a.dpi(16), a.dpi(12), a.dpi(16), a.dpi(12))
         addView(a.label("→", 26f, Color.WHITE, bold = true).apply {
@@ -82,7 +82,7 @@ class ViewerScreen(
         })
         addView(info, lp(0, WRAP, 1f))
     }
-    private val bottom = a.vbox().apply {
+    private val bottomBar = a.vbox().apply {
         setBackgroundColor(0x66000000)
         setPadding(a.dpi(8), a.dpi(8), a.dpi(8), a.dpi(8))
         addView(videoBar, lp(MATCH, WRAP))
@@ -99,8 +99,8 @@ class ViewerScreen(
         setBackgroundColor(Color.BLACK)
         addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
         addView(videoBox, FrameLayout.LayoutParams(MATCH, MATCH))
-        addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
-        addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        addView(topBar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
+        addView(bottomBar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
     }
 
     init {
@@ -160,9 +160,9 @@ class ViewerScreen(
         }
 
     private fun toggleBars() {
-        val v = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        top.visibility = v
-        bottom.visibility = v
+        val v = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        topBar.visibility = v
+        bottomBar.visibility = v
     }
 
     private fun showInfo() {
@@ -208,8 +208,8 @@ class ViewerScreen(
         video.stopPlayback()
         videoBox.visibility = View.GONE
         videoBar.visibility = View.GONE
-        top.visibility = View.VISIBLE
-        bottom.visibility = View.VISIBLE
+        topBar.visibility = View.VISIBLE
+        bottomBar.visibility = View.VISIBLE
     }
 
     private fun tick() {
