@@ -11,8 +11,8 @@ android {
         applicationId = "com.davidlevi.photoarchive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.4.4"
+        versionCode = 12
+        versionName = "0.5.0"
     }
 
     // The recognition models ship native code for each processor: one small APK per ARM type for the
@@ -64,6 +64,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.viewpager2:viewpager2:1.0.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // On-device content recognition (models bundled in the app; nothing is sent anywhere).
     implementation("com.google.mlkit:image-labeling:17.0.9")

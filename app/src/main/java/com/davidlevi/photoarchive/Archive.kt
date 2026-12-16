@@ -10,7 +10,7 @@ import java.util.Locale
 /**
  * The archive folder: YYYY/MM/<file>, hidden from the gallery and Google Photos by a .nomedia file.
  * .index.json remembers each file's taken date, source and whether it came from Google Photos;
- * .trash holds deleted files for 30 days.
+ * .favorites.json lists the favorites; .trash holds deleted files for 30 days.
  */
 class Archive private constructor(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -39,6 +39,16 @@ class Archive private constructor(ctx: Context) {
     var keepDays: Int
         get() = prefs.getInt("keepDays", 30)
         set(v) { prefs.edit().putInt("keepDays", v).apply() }
+
+    /** Columns in the gallery, changed by pinching. */
+    var columns: Int
+        get() = prefs.getInt("columns", 4)
+        set(v) { prefs.edit().putInt("columns", v).apply() }
+
+    /** Open the app on "manage" instead of the photos. */
+    var startOnManage: Boolean
+        get() = prefs.getBoolean("startOnManage", false)
+        set(v) { prefs.edit().putBoolean("startOnManage", v).apply() }
 
     fun defaultRoot() = File(Environment.getExternalStorageDirectory(), FOLDER)
 
@@ -244,6 +254,10 @@ class Archive private constructor(ctx: Context) {
             if (!f.renameTo(dest)) dest = f
         }
         dest.setLastModified(time)
+        if (dest != f && loadedFavs().remove(relPath)) {
+            favs.add(rel(dest))
+            saveFavs()
+        }
         index.remove(relPath)
         index[rel(dest)] = Entry(time, old?.src ?: Media.sourceOf(f), old?.google == true)
         return dest
@@ -285,6 +299,53 @@ class Archive private constructor(ctx: Context) {
         groupsFile.writeText(o.toString())
     }
 
+    // ---- favorites ----
+
+    private val favoritesFile get() = File(root, ".favorites.json")
+    /** [rel] of each favorite (a full path for files in WhatsApp's folders). */
+    private val favs = HashSet<String>()
+    private var favsFor: String? = null
+
+    @Synchronized
+    private fun loadedFavs(): HashSet<String> {
+        if (favsFor != root.path) {
+            favs.clear()
+            favsFor = root.path
+            runCatching {
+                val o = JSONArray(favoritesFile.readText())
+                for (i in 0 until o.length()) favs.add(o.getString(i))
+            }
+        }
+        return favs
+    }
+
+    private fun saveFavs() {
+        val tmp = File(root, ".favorites.json.tmp")
+        tmp.writeText(JSONArray(favs).toString())
+        tmp.renameTo(favoritesFile)
+    }
+
+    @Synchronized
+    fun favorites(): Set<String> = HashSet(loadedFavs())
+
+    /** A favorite itself, or a copy of a WhatsApp file that was one. */
+    fun isFavorite(m: MediaItem, favorites: Set<String>): Boolean =
+        rel(m.file) in favorites || m.twins.any { rel(it.file) in favorites }
+
+    @Synchronized
+    fun setFavorite(items: List<MediaItem>, on: Boolean) {
+        ensure()
+        val f = loadedFavs()
+        for (m in items) {
+            if (on) f.add(rel(m.file))
+            else {
+                f.remove(rel(m.file))
+                for (t in m.twins) f.remove(rel(t.file))
+            }
+        }
+        saveFavs()
+    }
+
     // ---- trash ----
 
     private fun readTrash(): JSONObject =
@@ -300,22 +361,39 @@ class Archive private constructor(ctx: Context) {
     private fun trashFiles(): List<File> =
         trashDir.listFiles()?.filter { it.isFile && it.name != trashIndexFile.name && !it.name.startsWith(".") } ?: emptyList()
 
-    /** Moves the files to the trash (archive files and WhatsApp files alike). Returns how many moved. */
+    /**
+     * Moves the files to the trash (archive files and WhatsApp files alike), with their twins in
+     * WhatsApp's folders. Returns how many of [items] moved.
+     */
     @Synchronized
     fun trash(items: List<MediaItem>): Int {
         ensure()
         trashDir.mkdirs()
         val t = readTrash()
         val now = System.currentTimeMillis()
+        val f = loadedFavs()
+        var favChanged = false
+        fun move(m: MediaItem): Boolean {
+            if (!m.file.exists()) return false
+            val dest = freeName(trashDir, "${now}_${m.file.name}")
+            if (!moveFile(m.file, dest)) return false
+            val fav = f.remove(rel(m.file))
+            if (fav) favChanged = true
+            t.put(
+                dest.name,
+                JSONObject().put("p", m.file.path).put("t", m.time).put("s", m.src.key).put("g", m.fromGoogle).put("f", fav)
+            )
+            index.remove(rel(m.file))
+            return true
+        }
         var n = 0
         for (m in items) {
-            val dest = freeName(trashDir, "${now}_${m.file.name}")
-            if (!moveFile(m.file, dest)) continue
-            t.put(dest.name, JSONObject().put("p", m.file.path).put("t", m.time).put("s", m.src.key).put("g", m.fromGoogle))
-            index.remove(rel(m.file))
+            if (!move(m)) continue
             n++
+            for (w in m.twins) move(w)
         }
         writeTrash(t)
+        if (favChanged) saveFavs()
         saveIndex()
         return n
     }
@@ -356,6 +434,7 @@ class Archive private constructor(ctx: Context) {
         ensure()
         val t = readTrash()
         val out = ArrayList<String>()
+        var favChanged = false
         for (x in trashed()) {
             if (x.name !in names) continue
             val f = x.item.file
@@ -365,11 +444,16 @@ class Archive private constructor(ctx: Context) {
             dir.mkdirs()
             val dest = freeName(dir, orig.name)
             if (!moveFile(f, dest)) continue
+            if (t.optJSONObject(x.name)?.optBoolean("f") == true) {
+                loadedFavs().add(rel(dest))
+                favChanged = true
+            }
             t.remove(x.name)
             out += dest.path
             if (dest.path.startsWith(root.path + "/")) index[rel(dest)] = Entry(x.item.time, x.item.src, x.item.fromGoogle)
         }
         writeTrash(t)
+        if (favChanged) saveFavs()
         saveIndex()
         return out
     }

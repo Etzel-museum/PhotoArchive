@@ -32,6 +32,9 @@ class BackupConfig(ctx: Context) {
         get() = p.getString("pass", null)?.let { Secret.decrypt(it) }
         set(v) { p.edit().putString("pass", v?.let { Secret.encrypt(it) }).apply() }
 
+    /** No backup was ever completed, or the last one is over two weeks old. */
+    val backupLate: Boolean get() = maxOf(lastPc, lastDisk) < System.currentTimeMillis() - 15 * 86_400_000L
+
     val pcReady: Boolean get() = name.isNotEmpty() && host.isNotEmpty() && share.isNotEmpty() && user.isNotEmpty()
 
     /** Back up to the PC by itself, at night while charging on WiFi. */
@@ -338,7 +341,7 @@ object Backup {
         if (r.left == 0 && r.failed == 0) runCatching { pruneChats(t, name, log) }
         log.save()
         // The archive's own records (dates, groups, content), so a restore has them too.
-        for (meta in listOf(".index.json", ".wa-groups.json", ".content.json", ".takeout.json", ".backup-wa.json")) {
+        for (meta in listOf(".index.json", ".wa-groups.json", ".favorites.json", ".content.json", ".takeout.json", ".backup-wa.json")) {
             val f = File(archive.root, meta)
             if (f.isFile) runCatching { t.mkdirs("$name/.meta"); t.writeText("$name/.meta/$meta", f.readText()) }
         }

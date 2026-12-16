@@ -62,6 +62,17 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             addView(a.button("שינוי", pal) { pickKeepDays(a) { build() } }, lp(MATCH, WRAP).apply { topMargin = a.dpi(10) })
         }
 
+        section("מסך הפתיחה").apply {
+            addView(a.label(
+                if (a.archive.startOnManage) "האפליקציה נפתחת על „ניהול“." else "האפליקציה נפתחת על התמונות.",
+                15f, pal.text2
+            ))
+            addView(a.button("שינוי", pal) {
+                AlertDialog.Builder(a).setTitle("על מה לפתוח את האפליקציה?")
+                    .setItems(arrayOf("תמונות", "ניהול")) { _, i -> a.archive.startOnManage = i == 1; build() }.show()
+            }, lp(MATCH, WRAP).apply { topMargin = a.dpi(10) })
+        }
+
         val trash = section("סל המחזור")
         val trashInfo = a.label("בודק…", 15f, pal.text2)
         trash.addView(trashInfo)

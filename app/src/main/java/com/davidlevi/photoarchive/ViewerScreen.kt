@@ -1,75 +1,155 @@
 package com.davidlevi.photoarchive
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.media.ThumbnailUtils
+import android.net.Uri
 import android.util.Size
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.widget.ImageView
+import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.VideoView
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * One photo/video full screen. Swipe to the next/previous one; videos open in the phone's player.
- * Without [onDeleted] it only shows (the trash): no delete button.
+ * One photo/video full screen: swipe between them, pinch or double-tap to zoom, tap to hide the bars.
+ * Videos play here; one the phone can't play here opens in another app.
+ * Without [onDeleted] it only shows (the trash): no favorite or delete button.
  */
+@SuppressLint("ClickableViewAccessibility", "NotifyDataSetChanged")
 class ViewerScreen(
     a: MainActivity,
     private val items: MutableList<MediaItem>,
     private var pos: Int,
     private val onDeleted: ((MediaItem) -> Unit)?
 ) : Screen(a) {
-    private val image = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-    private val play = a.label("▶", 38f, Color.WHITE).apply {
-        gravity = Gravity.CENTER
-        background = roundRect(0x88000000.toInt(), a.dp(44f))
-        setOnClickListener { a.openVideo(items[pos].file) }
-    }
-    private val info = a.label("", 14f, Color.WHITE)
     private val maxPx = a.resources.displayMetrics.let { max(it.widthPixels, it.heightPixels) }
-    private var token = 0
+    private val pages = Pages()
+    private val info = a.label("", 14f, Color.WHITE)
+    private val favBtn = darkButton("") { toggleFavorite() }
+
+    private val pager = ViewPager2(a).apply {
+        // Right-to-left, like the grid: the next (older) one is on the left.
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        adapter = pages
+        offscreenPageLimit = 1
+    }
+
+    // ---- video controls ----
+    private val video = VideoView(a)
+    private val videoBox = FrameLayout(a).apply {
+        setBackgroundColor(Color.BLACK)
+        visibility = View.GONE
+        addView(video, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
+    }
+    private val pauseBtn = a.label("❚❚", 18f, Color.WHITE, bold = true).apply {
+        gravity = Gravity.CENTER
+        setOnClickListener {
+            if (video.isPlaying) video.pause() else video.start()
+            tick()
+        }
+    }
+    private val clock = a.label("", 13f, Color.WHITE)
+    private val seek = SeekBar(a)
+    private val videoBar = a.hbox().apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR // time runs left to right, as in every player
+        visibility = View.GONE
+        setPadding(0, 0, a.dpi(8), 0)
+        addView(pauseBtn, lp(a.dpi(52), a.dpi(44)))
+        addView(seek, lp(0, WRAP, 1f))
+        addView(clock)
+    }
+    private val ticker = Runnable { tick() }
+
+    private val top = a.hbox().apply {
+        setBackgroundColor(0x66000000)
+        setPaddingRelative(a.dpi(16), a.dpi(12), a.dpi(16), a.dpi(12))
+        addView(a.label("→", 26f, Color.WHITE, bold = true).apply {
+            setPaddingRelative(a.dpi(4), a.dpi(2), a.dpi(16), a.dpi(2))
+            setOnClickListener { a.back() }
+        })
+        addView(info, lp(0, WRAP, 1f))
+    }
+    private val bottom = a.vbox().apply {
+        setBackgroundColor(0x66000000)
+        setPadding(a.dpi(8), a.dpi(8), a.dpi(8), a.dpi(8))
+        addView(videoBar, lp(MATCH, WRAP))
+        addView(a.hbox().apply {
+            addView(darkButton("שיתוף") { items.getOrNull(pos)?.let { a.share(listOf(it)) } }, lp(0, WRAP, 1f))
+            if (onDeleted != null) {
+                addView(favBtn, lp(0, WRAP, 1f))
+                addView(darkButton("מחיקה") { confirmDelete() }, lp(0, WRAP, 1f))
+            }
+        }, lp(MATCH, WRAP))
+    }
 
     override val view: View = FrameLayout(a).apply {
         setBackgroundColor(Color.BLACK)
-        addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-        addView(play, FrameLayout.LayoutParams(a.dpi(88), a.dpi(88), Gravity.CENTER))
-        addView(a.hbox().apply {
-            setBackgroundColor(0x66000000)
-            setPaddingRelative(a.dpi(16), a.dpi(12), a.dpi(16), a.dpi(12))
-            addView(a.label("→", 26f, Color.WHITE, bold = true).apply {
-                setPaddingRelative(a.dpi(4), a.dpi(2), a.dpi(16), a.dpi(2))
-                setOnClickListener { a.back() }
-            })
-            addView(info, lp(0, WRAP, 1f))
-        }, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
-        addView(a.hbox().apply {
-            setBackgroundColor(0x66000000)
-            setPadding(a.dpi(8), a.dpi(8), a.dpi(8), a.dpi(8))
-            addView(darkButton("שיתוף") { a.share(listOf(items[pos])) }, lp(0, WRAP, 1f))
-            if (onDeleted != null) addView(darkButton("מחיקה") { confirmDelete() }, lp(0, WRAP, 1f))
-        }, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        addView(pager, FrameLayout.LayoutParams(MATCH, MATCH))
+        addView(videoBox, FrameLayout.LayoutParams(MATCH, MATCH))
+        addView(top, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
+        addView(bottom, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
     }
 
-    private val gestures = GestureDetector(a, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent) = true
-        override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (abs(velocityX) < abs(velocityY) || abs(velocityX) < 600) return false
-            // Right-to-left order: the next (older) item sits to the left, so a swipe to the right shows it.
-            go(if (velocityX > 0) 1 else -1)
-            return true
-        }
-    })
-
     init {
-        image.setOnTouchListener { _, ev -> gestures.onTouchEvent(ev) }
-        show()
+        pos = pos.coerceIn(0, max(0, items.size - 1))
+        pager.setCurrentItem(pos, false)
+        pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                pos = position
+                stopVideo()
+                val rv = pager.getChildAt(0) as? RecyclerView
+                if (rv != null) for (i in 0 until rv.childCount) {
+                    val h = rv.getChildViewHolder(rv.getChildAt(i)) as? Page ?: continue
+                    if (h.bindingAdapterPosition != position) h.image.reset()
+                }
+                showInfo()
+            }
+        })
+        // Over a playing video: a tap shows or hides the bars, a swipe goes to the next or previous one.
+        val g = GestureDetector(a, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                toggleBars()
+                return true
+            }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (abs(velocityX) < abs(velocityY) || abs(velocityX) < 600) return false
+                val to = pos + if (velocityX > 0) 1 else -1
+                if (to in items.indices) {
+                    stopVideo()
+                    pager.setCurrentItem(to, true)
+                }
+                return true
+            }
+        })
+        videoBox.setOnTouchListener { _, e ->
+            g.onTouchEvent(e)
+            true
+        }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    video.seekTo(progress)
+                    showClock(progress)
+                }
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        showInfo()
     }
 
     private fun darkButton(text: String, onClick: () -> Unit): TextView =
@@ -79,47 +159,175 @@ class ViewerScreen(
             setOnClickListener { onClick() }
         }
 
-    private fun go(d: Int) {
-        val n = pos + d
-        if (n !in items.indices) return
-        pos = n
-        show()
+    private fun toggleBars() {
+        val v = if (top.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        top.visibility = v
+        bottom.visibility = v
     }
 
-    private fun show() {
-        if (items.isEmpty()) { a.pop(); return }
-        pos = pos.coerceIn(0, items.size - 1)
-        val m = items[pos]
-        play.visibility = if (m.video) View.VISIBLE else View.GONE
+    private fun showInfo() {
+        val m = items.getOrNull(pos) ?: return
         val from = (if (m.group != null) "${m.src.he} – ${m.group}" else m.src.he) +
             (if (m.inPlace) " · בתיקיית וואטסאפ" else "") + (if (m.fromGoogle) " · מ-Google Photos" else "")
-        info.text = "${fmtDate(m.time)} · ${fmtSize(m.size)} · $from\n${pos + 1} מתוך ${fmtCount(items.size)}"
-        image.setImageDrawable(null)
-        val t = ++token
-        a.async({ runCatching { decode(m) }.getOrNull() }) { if (t == token) image.setImageBitmap(it) }
+        info.text = "${fmtDate(m.time)} · ${fmtSize(m.size)} · $from\n${fmtCount(pos + 1)} מתוך ${fmtCount(items.size)}"
+        favBtn.text = if (m.favorite) "♥ במועדפים" else "♡ למועדפים"
     }
 
-    private fun decode(m: MediaItem): Bitmap =
+    private fun toggleFavorite() {
+        val m = items.getOrNull(pos) ?: return
+        val on = !m.favorite
+        m.favorite = on
+        showInfo()
+        a.async({ a.archive.setFavorite(listOf(m), on) }) {}
+    }
+
+    // ---- video ----
+
+    private fun playVideo(m: MediaItem) {
+        videoBox.visibility = View.VISIBLE
+        videoBar.visibility = View.VISIBLE
+        seek.progress = 0
+        clock.text = ""
+        video.setOnPreparedListener {
+            seek.max = max(1, video.duration)
+            video.start()
+            tick()
+        }
+        video.setOnCompletionListener { stopVideo() }
+        video.setOnErrorListener { _, _, _ ->
+            stopVideo()
+            a.openVideo(m.file)
+            true
+        }
+        video.setVideoURI(Uri.fromFile(m.file))
+    }
+
+    private fun stopVideo() {
+        if (videoBox.visibility != View.VISIBLE) return
+        videoBar.removeCallbacks(ticker)
+        video.stopPlayback()
+        videoBox.visibility = View.GONE
+        videoBar.visibility = View.GONE
+        top.visibility = View.VISIBLE
+        bottom.visibility = View.VISIBLE
+    }
+
+    private fun tick() {
+        videoBar.removeCallbacks(ticker)
+        if (videoBox.visibility != View.VISIBLE) return
+        pauseBtn.text = if (video.isPlaying) "❚❚" else "▶"
+        val at = video.currentPosition
+        if (!seek.isPressed) {
+            seek.progress = at
+            showClock(at)
+        }
+        if (video.isPlaying) videoBar.postDelayed(ticker, 300)
+    }
+
+    private fun mmss(ms: Int) = String.format(Locale.US, "%d:%02d", ms / 60000, ms / 1000 % 60)
+
+    private fun showClock(ms: Int) {
+        clock.text = "${mmss(ms)} / ${mmss(seek.max)}"
+    }
+
+    override fun onHide() = stopVideo()
+
+    override fun onBack(): Boolean {
+        if (videoBox.visibility != View.VISIBLE) return false
+        stopVideo()
+        return true
+    }
+
+    // ---- pictures ----
+
+    /** [limit]: the longest side in pixels; the result is between that and twice that. */
+    private fun decode(m: MediaItem, limit: Int): Bitmap =
         if (m.video) ThumbnailUtils.createVideoThumbnail(m.file, Size(maxPx / 2, maxPx / 2), null)
-        else ImageDecoder.decodeBitmap(ImageDecoder.createSource(m.file)) { d, info, _ ->
-            val s = max(info.size.width, info.size.height) / maxPx
+        else ImageDecoder.decodeBitmap(ImageDecoder.createSource(m.file)) { d, i, _ ->
+            val s = max(i.size.width, i.size.height) / limit
             if (s > 1) d.setTargetSampleSize(s)
         }
 
+    private inner class Pages : RecyclerView.Adapter<Page>() {
+        override fun getItemCount() = items.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Page(FrameLayout(a))
+        override fun onBindViewHolder(holder: Page, position: Int) = holder.bind(items[position])
+        override fun onViewRecycled(holder: Page) = holder.clear()
+    }
+
+    private inner class Page(box: FrameLayout) : RecyclerView.ViewHolder(box) {
+        private var item: MediaItem? = null
+        private var sharp = false
+        val image = ZoomImage(a, { toggleBars() }, { sharpen() })
+        private val play = a.label("▶", 38f, Color.WHITE).apply {
+            gravity = Gravity.CENTER
+            background = roundRect(0x88000000.toInt(), a.dp(44f))
+            setOnClickListener { item?.let { playVideo(it) } }
+        }
+
+        init {
+            box.layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
+            box.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            box.addView(play, FrameLayout.LayoutParams(a.dpi(88), a.dpi(88), Gravity.CENTER))
+        }
+
+        fun bind(m: MediaItem) {
+            item = m
+            sharp = false
+            play.visibility = if (m.video) View.VISIBLE else View.GONE
+            show(a.thumbs.peek(m)) // at once, until the real picture is read
+            image.reset()
+            a.async({ runCatching { decode(m, maxPx) }.getOrNull() }) { b ->
+                if (item === m && !sharp && b != null) show(b)
+            }
+        }
+
+        fun clear() {
+            item = null
+            image.setImageDrawable(null)
+        }
+
+        private fun show(b: Bitmap?) {
+            image.setImageBitmap(b)
+            image.place()
+        }
+
+        /** Zooming in: read the photo again with more detail (within what the screen can draw). */
+        private fun sharpen() {
+            val m = item ?: return
+            if (sharp || m.video) return
+            sharp = true
+            a.async({ runCatching { decode(m, 2500) }.getOrNull() }) { b ->
+                if (item === m && b != null) show(b)
+            }
+        }
+    }
+
     private fun confirmDelete() {
         val m = items.getOrNull(pos) ?: return
+        val twin = if (m.twins.isEmpty()) "" else
+            "\n\nהעותק שבתיקיית וואטסאפ יימחק גם הוא, ובצ'אט הפריט יופיע מטושטש."
         AlertDialog.Builder(a)
-            .setMessage("להעביר לסל המחזור? אפשר לשחזר בהגדרות במשך ${Archive.TRASH_DAYS} יום.")
+            .setMessage("להעביר לסל המחזור? אפשר לשחזר בהגדרות במשך ${Archive.TRASH_DAYS} יום.$twin")
             .setPositiveButton("מחיקה") { _, _ ->
-                a.async({ a.archive.trash(listOf(m)) }) { n ->
-                    if (n == 0) { a.toast("המחיקה נכשלה"); return@async }
-                    a.rescan(listOf(m.file.path))
-                    items.removeAt(pos)
-                    onDeleted?.invoke(m)
-                    show()
-                }
+                a.async({ a.archive.trash(listOf(m)) }) { n -> if (n == 0) a.toast("המחיקה נכשלה") else removed(m) }
             }
             .setNegativeButton("ביטול", null)
             .show()
+    }
+
+    private fun removed(m: MediaItem) {
+        a.rescan(m.allPaths())
+        stopVideo()
+        items.remove(m)
+        onDeleted?.invoke(m)
+        if (items.isEmpty()) {
+            a.pop()
+            return
+        }
+        pos = pos.coerceIn(0, items.size - 1)
+        pages.notifyDataSetChanged()
+        pager.setCurrentItem(pos, false)
+        showInfo()
     }
 }

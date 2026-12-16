@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -13,6 +15,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.time.DayOfWeek
+import java.time.LocalDate
+import kotlin.math.abs
 
 /** A set of photos/videos the gallery can show: the archive, or WhatsApp's folders. */
 interface Library {
@@ -21,15 +26,44 @@ interface Library {
     val sources: List<Src>
     /** [fresh]: read every folder from the disk instead of reusing unchanged folders' lists. */
     fun load(fresh: Boolean = false): List<MediaItem>
+    val emptyText: String
+        get() = "אין כאן עדיין תמונות.\n\nאפשר להעביר תמונות לכאן: ניהול ← „איסוף תמונות מהטלפון“."
 }
 
-/** The archive plus WhatsApp's media shown in place (not moved), so both can be cleaned from one screen. */
+/**
+ * The archive plus WhatsApp's media shown in place (not moved), so both can be cleaned from one screen.
+ * A WhatsApp file that was copied to the archive is joined to its copy, so the photo shows once.
+ */
 class ArchiveLibrary(private val a: MainActivity) : Library {
     override val title = "התמונות שלי"
     override val sources = listOf(Src.CAMERA, Src.SCREENSHOT, Src.WHATSAPP, Src.OTHER)
     override fun load(fresh: Boolean): List<MediaItem> {
         val wa = WhatsApp.installs().flatMap { WhatsApp.mediaItems(it, a.archive, Src.WHATSAPP, fresh) }
-        return (a.archive.items(fresh) + wa).sortedByDescending { it.time }
+        val own = a.archive.items(fresh)
+        if (wa.isNotEmpty()) {
+            val log = WhatsApp.copyLog(a.archive)
+            val byRel = own.associateBy { a.archive.rel(it.file) }
+            for (m in wa) {
+                val copy = log.remote(m.file, m.size)?.let { byRel[it] } ?: continue
+                // The same size too: the name may since have gone to another photo.
+                if (copy.size != m.size) continue
+                m.copied = true
+                copy.twins += m
+            }
+        }
+        return (own + wa).sortedByDescending { it.time }
+    }
+}
+
+/** The photos and videos marked with a heart. */
+class FavoritesLibrary(private val a: MainActivity) : Library {
+    private val all = ArchiveLibrary(a)
+    override val title = "מועדפים"
+    override val sources = all.sources
+    override val emptyText = "עוד אין מועדפים.\n\nפותחים תמונה ולוחצים על ♡, או מסמנים כמה תמונות ברשימה."
+    override fun load(fresh: Boolean): List<MediaItem> {
+        val f = a.archive.favorites()
+        return all.load(fresh).filter { !it.copied && a.archive.isFavorite(it, f) }
     }
 }
 
@@ -41,6 +75,12 @@ private val PLACES = arrayOf(
 /** Index of "גובה למחשב" in the location filter, for opening the gallery on it. */
 const val PLACE_BACKED_UP = 4
 
+/** Column counts the gallery can be pinched to; the last one shows months only, without days. */
+private val SPANS = listOf(2, 3, 4, 6)
+
+/** Payload: only the marks of a cell changed. */
+private const val MARKS = "marks"
+
 /** A frame as tall as it is wide. */
 class SquareFrame(ctx: Context) : FrameLayout(ctx) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
@@ -48,18 +88,22 @@ class SquareFrame(ctx: Context) : FrameLayout(ctx) {
 }
 
 /**
- * Grid by month with filters (year, photo/video, source, biggest first).
- * Long-press or a month header starts selecting; selected items go to the trash together.
+ * Grid by month and day with filters (year, photo/video, source, biggest first). Pinching changes the
+ * number of columns; a handle at the side jumps between dates. A long press starts selecting, and
+ * dragging on from it selects everything on the way; so do the circles beside months and days.
+ * [root]: a tab of the main screen, without a back arrow.
  */
 class GalleryScreen(
     a: MainActivity,
     private val lib: Library,
     initialPlace: Int = 0,
-    initialGroup: String? = null
+    initialGroup: String? = null,
+    root: Boolean = false
 ) : Screen(a) {
     private sealed class Row {
-        class Header(val label: String, val items: List<MediaItem>) : Row()
-        class Cell(val item: MediaItem) : Row()
+        class Header(val label: String, val items: List<MediaItem>, val month: Boolean) : Row()
+        /** [col]: its place in the line of cells. */
+        class Cell(val item: MediaItem, val col: Int) : Row()
     }
 
     private var all: List<MediaItem> = emptyList()
@@ -78,8 +122,8 @@ class GalleryScreen(
     private var kind = 0 // a Kind.CHOICES value
     private var bySize = false
 
-    private val span = 4
-    private val cellPx = a.resources.displayMetrics.widthPixels / span
+    private var span = a.archive.columns.let { if (it in SPANS) it else 4 }
+    private val cellPx get() = a.resources.displayMetrics.widthPixels / span
 
     private val title = a.label(lib.title, 20f, pal.text, bold = true)
     private val subtitle = a.label("טוען…", 14f, pal.muted)
@@ -99,15 +143,20 @@ class GalleryScreen(
         visibility = View.GONE
     }
     private val adapter = Adapter()
-    private val grid = RecyclerView(a).apply {
-        layoutManager = GridLayoutManager(a, span).apply {
-            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-                override fun getSpanSize(position: Int) = if (rows[position] is Row.Header) span else 1
-            }
+    private val lm = GridLayoutManager(a, span).apply {
+        spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Header) span else 1
+            // Known in advance; counting it from the top each time is slow in a long list.
+            override fun getSpanIndex(position: Int, spanCount: Int) = (rows.getOrNull(position) as? Row.Cell)?.col ?: 0
         }
+    }
+    private val grid = RecyclerView(a).apply {
+        layoutManager = lm
+        itemAnimator = null
         adapter = this@GalleryScreen.adapter
     }
 
+    private val favBtn = a.button("♡", pal) { favoriteSelected() }
     private val selInfo = a.label("", 16f, pal.text, bold = true)
     private val selBar = a.vbox().apply {
         setBackgroundColor(pal.card)
@@ -121,6 +170,8 @@ class GalleryScreen(
         addView(a.hbox().apply {
             addView(a.button("מחיקה", pal, pal.dangerFill) { confirmDelete() }, lp(0, WRAP, 1f))
             addView(View(a), lp(a.dpi(10), 1))
+            addView(favBtn)
+            addView(View(a), lp(a.dpi(10), 1))
             addView(a.button("שיתוף", pal) { a.share(selected.values.toList()) }, lp(0, WRAP, 1f))
         }, lp(MATCH, WRAP).apply { topMargin = a.dpi(8) })
     }
@@ -128,7 +179,7 @@ class GalleryScreen(
     override val view: View = a.vbox().apply {
         addView(a.hbox().apply {
             setPaddingRelative(a.dpi(16), a.dpi(12), a.dpi(8), a.dpi(8))
-            addView(a.label("→", 26f, pal.accent, bold = true).apply {
+            if (!root) addView(a.label("→", 26f, pal.accent, bold = true).apply {
                 setPaddingRelative(a.dpi(4), a.dpi(2), a.dpi(16), a.dpi(2))
                 setOnClickListener { a.back() }
             })
@@ -146,49 +197,73 @@ class GalleryScreen(
         })
         addView(FrameLayout(a).apply {
             addView(grid, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(FastScroller(a, grid, lm) { labelAt(it) }, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(empty, FrameLayout.LayoutParams(MATCH, MATCH))
         }, lp(MATCH, 0, 1f))
         addView(selBar, lp(MATCH, WRAP))
     }
 
-    init {
-        load()
-    }
+    /** Grows with every load and delete, so a list that was read before them is dropped. */
+    private var ticket = 0
 
-    /** [fresh] (the „סריקה“ button): every file is read from the disk again, e.g. before comparing with Google Photos. */
-    private fun load(fresh: Boolean = false) {
-        subtitle.text = if (fresh) "סורק את כל הקבצים…" else "טוען…"
+    /**
+     * [fresh] (the „סריקה“ button): every file is read from the disk again, e.g. before comparing with
+     * Google Photos. [quiet]: on returning to the screen; shows only what changed meanwhile.
+     */
+    private fun load(fresh: Boolean = false, quiet: Boolean = false) {
+        if (!quiet) subtitle.text = if (fresh) "סורק את כל הקבצים…" else "טוען…"
+        val t = ++ticket
         a.async({ lib.load(fresh).also { applyMarks(it) } }) { list ->
+            if (t != ticket) {
+                if (!quiet) refilter()
+                return@async
+            }
+            if (quiet && same(all, list)) {
+                repaint()
+                return@async
+            }
             all = list
             loaded = true
             val paths = list.mapTo(HashSet()) { it.file.path }
             selected.keys.retainAll(paths)
+            if (selected.isEmpty()) selecting = false
             refilter()
-            if (fresh) a.toast("הסריקה הסתיימה: ${fmtCount(list.size)} פריטים")
+            if (fresh) a.toast("הסריקה הסתיימה: ${fmtCount(list.count { !it.copied })} פריטים")
         }
     }
 
-    /** Back from the content analysis or a backup: pick up the new marks. */
-    override fun onShow() {
-        if (!loaded) return
-        val list = all
-        a.async({ applyMarks(list) }) { changed -> if (changed) refilter() }
+    private fun same(x: List<MediaItem>, y: List<MediaItem>): Boolean {
+        if (x.size != y.size) return false
+        for (i in x.indices) {
+            val p = x[i]
+            val q = y[i]
+            if (p.file != q.file || p.size != q.size || p.time != q.time || p.kinds != q.kinds || p.group != q.group ||
+                p.backedUp != q.backedUp || p.favorite != q.favorite || p.copied != q.copied || p.twins.size != q.twins.size
+            ) return false
+        }
+        return true
     }
 
-    /** Content kinds and "backed up" for each item; true if any changed. */
-    private fun applyMarks(list: List<MediaItem>): Boolean {
+    /** Back from another screen (a backup, the trash, the viewer…): pick up what changed there. */
+    override fun onShow() {
+        if (loaded) load(quiet = true)
+    }
+
+    override fun onReselect() = grid.scrollToPosition(0)
+
+    override fun onHide() = endDrag()
+
+    /** Fills in the content kinds, "backed up" and favorites. */
+    private fun applyMarks(list: List<MediaItem>) {
         val c = a.archive.content
+        val favs = a.archive.favorites()
         // "Backed up" means: in the PC folder last connected to.
         val key = BackupConfig(a).pcDest
-        var changed = false
         for (m in list) {
-            val k = c.kinds(m)
-            val b = key.isNotEmpty() && Backup.backedUp(a.archive, key, m.file, m.size) != null
-            if (k != m.kinds || b != m.backedUp) changed = true
-            m.kinds = k
-            m.backedUp = b
+            m.kinds = c.kinds(m)
+            m.backedUp = key.isNotEmpty() && Backup.backedUp(a.archive, key, m.file, m.size) != null
+            m.favorite = a.archive.isFavorite(m, favs)
         }
-        return changed
     }
 
     override fun onBack(): Boolean {
@@ -214,10 +289,11 @@ class GalleryScreen(
     private fun placeMatch(m: MediaItem, p: Int) = when (p) {
         1 -> !m.inPlace
         2 -> m.inPlace
-        3 -> m.fromGoogle
-        4 -> m.backedUp
-        5 -> !m.backedUp
-        else -> true
+        // Elsewhere a photo that is both in the archive and in WhatsApp's folder shows once, as the archived one.
+        3 -> !m.copied && m.fromGoogle
+        4 -> !m.copied && m.backedUp
+        5 -> !m.copied && !m.backedUp
+        else -> !m.copied
     }
 
     private fun matches(
@@ -238,7 +314,7 @@ class GalleryScreen(
     private fun refilter() {
         shown = all.filter { matches(it) }
         if (bySize) shown = shown.sortedByDescending { it.size }
-        rows = if (bySize) shown.map { Row.Cell(it) } else monthRows(shown)
+        rows = makeRows(shown)
 
         yearChip.text = "${year ?: "כל השנים"} ▾"
         typeChip.text = "${arrayOf("תמונות וסרטונים", "רק תמונות", "רק סרטונים")[type]} ▾"
@@ -253,27 +329,199 @@ class GalleryScreen(
         sortChip.text = "${if (bySize) "הגדולים קודם" else "לפי תאריך"} ▾"
         subtitle.text = "${fmtCount(shown.size)} פריטים · ${fmtSize(shown.sumOf { it.size })}"
 
-        empty.text = if (all.isEmpty()) "אין כאן עדיין תמונות.\n\nאפשר להעביר תמונות לכאן במסך „איסוף תמונות מהטלפון“."
+        empty.text = if (all.isEmpty()) lib.emptyText
         else "אין פריטים שמתאימים לסינון."
         empty.visibility = if (loaded && shown.isEmpty()) View.VISIBLE else View.GONE
         adapter.notifyDataSetChanged()
         updateSelBar()
     }
 
-    /** Month headers followed by that month's items; [list] is newest first. */
-    private fun monthRows(list: List<MediaItem>): List<Row> {
-        val out = ArrayList<Row>(list.size + 64)
+    /** Month headers, day headers (unless the cells are tiny) and the items; [list] is newest first. */
+    private fun makeRows(list: List<MediaItem>): List<Row> {
+        if (bySize) return list.mapIndexed { i, m -> Row.Cell(m, i % span) }
+        val out = ArrayList<Row>(list.size + list.size / 4 + 16)
+        val today = LocalDate.now()
+        fun cells(part: List<MediaItem>) = part.forEachIndexed { i, m -> out += Row.Cell(m, i % span) }
         var i = 0
         while (i < list.size) {
             val ym = list[i].ym
-            var j = i
-            while (j < list.size && list[j].ym == ym) j++
-            val part = list.subList(i, j)
-            out += Row.Header("${MONTHS_HE[ym % 100 - 1]} ${ym / 100}", part)
-            for (m in part) out += Row.Cell(m)
-            i = j
+            var end = i
+            while (end < list.size && list[end].ym == ym) end++
+            val month = list.subList(i, end)
+            out += Row.Header(monthLabel(ym), month, true)
+            if (span == SPANS.last()) {
+                cells(month)
+                i = end
+            }
+            while (i < end) {
+                val day = list[i].day
+                var j = i
+                while (j < end && list[j].day == day) j++
+                val part = list.subList(i, j)
+                out += Row.Header(dayLabel(day, today), part, false)
+                cells(part)
+                i = j
+            }
         }
         return out
+    }
+
+    private fun monthLabel(ym: Int) = "${MONTHS_HE[ym % 100 - 1]} ${ym / 100}"
+
+    /** "היום", "אתמול", "יום שלישי, 12 במרץ"; the year is in the month header above. */
+    private fun dayLabel(day: Int, today: LocalDate): String {
+        val d = LocalDate.of(day / 10000, day / 100 % 100, day % 100)
+        if (d == today) return "היום"
+        if (d == today.minusDays(1)) return "אתמול"
+        val name = when (d.dayOfWeek) {
+            DayOfWeek.SUNDAY -> "יום ראשון"
+            DayOfWeek.MONDAY -> "יום שני"
+            DayOfWeek.TUESDAY -> "יום שלישי"
+            DayOfWeek.WEDNESDAY -> "יום רביעי"
+            DayOfWeek.THURSDAY -> "יום חמישי"
+            DayOfWeek.FRIDAY -> "יום שישי"
+            else -> "שבת"
+        }
+        return "$name, ${d.dayOfMonth} ב${MONTHS_HE[d.monthValue - 1]}"
+    }
+
+    /** Beside the fast-scroll handle: the month at that place, or the size when sorted by size. */
+    private fun labelAt(pos: Int): String = when (val r = rows.getOrNull(pos)) {
+        is Row.Header -> monthLabel(r.items[0].ym)
+        is Row.Cell -> if (bySize) fmtSize(r.item.size) else monthLabel(r.item.ym)
+        null -> ""
+    }
+
+    // ---- pinch, and selecting by dragging ----
+
+    private fun setColumns(n: Int) {
+        if (n == span) return
+        val at = lm.findFirstVisibleItemPosition().coerceAtLeast(0)
+        val anchor = (at until rows.size).firstNotNullOfOrNull { (rows[it] as? Row.Cell)?.item }
+        span = n
+        a.archive.columns = n
+        lm.spanCount = n
+        rows = makeRows(shown)
+        adapter.notifyDataSetChanged()
+        val to = rows.indexOfFirst { it is Row.Cell && it.item === anchor }
+        if (at > 0 && to >= 0) lm.scrollToPositionWithOffset(to, 0)
+    }
+
+    private val pinch = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        private var total = 1f
+
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            total = 1f
+            return true
+        }
+
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            total *= d.scaleFactor
+            val i = SPANS.indexOf(span)
+            val to = if (total > 1.3f) i - 1 else if (total < 0.75f) i + 1 else return true
+            total = 1f
+            SPANS.getOrNull(to)?.let { setColumns(it) }
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    /** Position where a drag-selection started, -1 = none. */
+    private var dragFrom = -1
+    private var dragTo = -1
+    private var dragX = 0f
+    private var dragY = 0f
+    /** Where the finger was when the drag began, and whether it has really moved: only then edges scroll. */
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragMoved = false
+    /** What was selected before the drag. */
+    private var dragBase: Map<String, MediaItem> = emptyMap()
+
+    private fun startDrag(pos: Int, m: MediaItem) {
+        selecting = true
+        selected[m.file.path] = m
+        dragBase = LinkedHashMap(selected)
+        dragFrom = pos
+        dragTo = pos
+        repaint()
+        updateSelBar()
+    }
+
+    private fun endDrag() {
+        dragFrom = -1
+        grid.removeCallbacks(edgeScroll)
+    }
+
+    /** Selects everything between the start of the drag and the finger. */
+    private fun dragUpdate() {
+        val v = grid.findChildViewUnder(dragX, dragY) ?: return
+        val pos = grid.getChildAdapterPosition(v)
+        if (pos < 0 || pos == dragTo) return
+        dragTo = pos
+        selected.clear()
+        selected.putAll(dragBase)
+        for (i in minOf(dragFrom, pos)..maxOf(dragFrom, pos)) {
+            val m = (rows.getOrNull(i) as? Row.Cell)?.item ?: continue
+            selected[m.file.path] = m
+        }
+        repaint()
+        updateSelBar()
+    }
+
+    /** While the finger is held near the top or bottom edge, the list moves on by itself. */
+    private val edgeScroll: Runnable = object : Runnable {
+        override fun run() {
+            if (dragFrom < 0) return
+            if (!dragMoved && maxOf(abs(dragX - dragStartX), abs(dragY - dragStartY)) > a.dpi(24)) dragMoved = true
+            val edge = a.dpi(64)
+            val by = when {
+                !dragMoved -> 0f
+                dragY < edge -> dragY - edge
+                dragY > grid.height - edge -> dragY - (grid.height - edge)
+                else -> 0f
+            }
+            if (by != 0f) {
+                grid.scrollBy(0, (by / 3).toInt())
+                dragUpdate()
+            }
+            grid.postOnAnimation(this)
+        }
+    }
+
+    private val touches = object : RecyclerView.OnItemTouchListener {
+        override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) endDrag()
+            pinch.onTouchEvent(e)
+            if (e.pointerCount > 1) {
+                endDrag()
+                return true
+            }
+            if (dragFrom < 0) return false
+            if (e.actionMasked == MotionEvent.ACTION_MOVE) {
+                dragX = e.x
+                dragY = e.y
+                dragStartX = e.x
+                dragStartY = e.y
+                dragMoved = false
+                grid.removeCallbacks(edgeScroll)
+                grid.postOnAnimation(edgeScroll)
+                return true
+            }
+            endDrag()
+            return false
+        }
+
+        override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
+            pinch.onTouchEvent(e)
+            if (dragFrom < 0) return
+            if (e.actionMasked == MotionEvent.ACTION_MOVE && e.pointerCount == 1) {
+                dragX = e.x
+                dragY = e.y
+                dragUpdate()
+            } else endDrag()
+        }
+
+        override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {}
     }
 
     private fun pickYear() {
@@ -377,11 +625,14 @@ class GalleryScreen(
 
     // ---- selection ----
 
+    /** Redraws the check marks and hearts without loading the pictures again. */
+    private fun repaint() = adapter.notifyItemRangeChanged(0, rows.size, MARKS)
+
     private fun toggle(m: MediaItem) {
         val k = m.file.path
         if (selected.remove(k) == null) selected[k] = m
         if (selected.isEmpty()) selecting = false
-        adapter.notifyDataSetChanged()
+        repaint()
         updateSelBar()
     }
 
@@ -389,33 +640,49 @@ class GalleryScreen(
         selecting = true
         for (m in items) if (on) selected[m.file.path] = m else selected.remove(m.file.path)
         if (selected.isEmpty()) selecting = false
-        adapter.notifyDataSetChanged()
+        repaint()
         updateSelBar()
     }
 
     private fun selectAll() = toggleGroup(shown, true)
 
+    private fun favoriteSelected() {
+        val items = selected.values.toList()
+        if (items.isEmpty()) return
+        val on = items.any { !it.favorite }
+        a.async({ a.archive.setFavorite(items, on) }) {
+            for (m in items) m.favorite = on
+            a.toast(if (on) "נוספו למועדפים: ${fmtCount(items.size)}" else "הוסרו מהמועדפים: ${fmtCount(items.size)}")
+            endSelection()
+            load(quiet = true)
+        }
+    }
+
     private fun endSelection() {
         selected.clear()
         selecting = false
-        adapter.notifyDataSetChanged()
+        repaint()
         updateSelBar()
     }
 
     private fun updateSelBar() {
         selBar.visibility = if (selecting) View.VISIBLE else View.GONE
+        if (selecting) favBtn.text = if (selected.values.all { it.favorite }) "♥" else "♡"
         selInfo.text = "נבחרו ${fmtCount(selected.size)} · ${fmtSize(selected.values.sumOf { it.size })}"
     }
 
     private fun confirmDelete() {
         val items = selected.values.toList()
         if (items.isEmpty()) return
+        val inChats = items.count { it.twins.isNotEmpty() }
+        val twins = if (inChats == 0) "" else
+            "\n\nל-${fmtCount(inChats)} מהם יש עותק גם בתיקיית וואטסאפ. הוא יימחק יחד איתם, ובצ'אט הם יופיעו מטושטשים."
         AlertDialog.Builder(a)
             .setTitle("מחיקה")
             .setMessage(
                 "להעביר ${fmtCount(items.size)} פריטים (${fmtSize(items.sumOf { it.size })}) לסל המחזור?\n\n" +
                     "הם יימחקו סופית אחרי ${Archive.TRASH_DAYS} יום, ועד אז אפשר לשחזר אותם בהגדרות. " +
-                    "כדי לפנות את המקום מיד: הגדרות ← ריקון סל המחזור."
+                    "כדי לפנות את המקום מיד: הגדרות ← ריקון סל המחזור." + twins
             )
             .setPositiveButton("מחיקה") { _, _ -> delete(items) }
             .setNegativeButton("ביטול", null)
@@ -425,7 +692,7 @@ class GalleryScreen(
     private fun delete(items: List<MediaItem>) {
         subtitle.text = "מוחק…"
         a.async({ a.archive.trash(items) }) { n ->
-            a.rescan(items.map { it.file.path })
+            a.rescan(items.flatMap { it.allPaths() })
             a.toast("${fmtCount(n)} פריטים הועברו לסל המחזור")
             endSelection()
             removeGone(items)
@@ -434,7 +701,8 @@ class GalleryScreen(
 
     /** Drops items whose files are gone (deleted here or in the viewer). */
     private fun removeGone(items: List<MediaItem>) {
-        val gone = items.mapTo(HashSet()) { it.file.path }
+        ticket++ // a list being read right now may still have them
+        val gone = items.flatMapTo(HashSet()) { it.allPaths() }
         all = all.filter { it.file.path !in gone || it.file.exists() }
         refilter()
     }
@@ -443,6 +711,12 @@ class GalleryScreen(
         val i = shown.indexOf(m)
         if (i < 0) return
         a.push(ViewerScreen(a, shown.toMutableList(), i) { removeGone(listOf(it)) })
+    }
+
+    // After every property above it, since loading and touches use them.
+    init {
+        grid.addOnItemTouchListener(touches)
+        load()
     }
 
     // ---- grid ----
@@ -460,24 +734,40 @@ class GalleryScreen(
                 is Row.Cell -> (holder as CellHolder).bind(r.item)
             }
         }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            val r = rows[position]
+            if (payloads.isNotEmpty() && r is Row.Cell && holder is CellHolder) holder.marks(r.item)
+            else onBindViewHolder(holder, position)
+        }
     }
 
     private inner class HeaderHolder(val box: LinearLayout) : RecyclerView.ViewHolder(box) {
         val text = a.label("", 16f, pal.text, bold = true)
-        val action = a.label("", 14f, pal.accent, bold = true)
+        /** The circle that selects the whole month or day. */
+        val action = a.label("", 15f, Color.WHITE, bold = true).apply { gravity = Gravity.CENTER }
+        val area = FrameLayout(a).apply {
+            setPadding(a.dpi(14), a.dpi(8), a.dpi(14), a.dpi(8))
+            addView(action, FrameLayout.LayoutParams(a.dpi(24), a.dpi(24)))
+        }
 
         init {
             box.layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
-            box.setPadding(a.dpi(14), a.dpi(16), a.dpi(14), a.dpi(8))
             box.addView(text, lp(0, WRAP, 1f))
-            box.addView(action)
+            box.addView(area)
         }
 
         fun bind(h: Row.Header) {
-            text.text = "${h.label} · ${fmtCount(h.items.size)}"
+            text.text = if (h.month) "${h.label} · ${fmtCount(h.items.size)}" else h.label
+            text.textSize = if (h.month) 20f else 15f
+            text.setTextColor(if (h.month) pal.text else pal.text2)
+            box.setPaddingRelative(a.dpi(14), if (h.month) a.dpi(14) else 0, 0, 0)
             val allOn = h.items.all { selected.containsKey(it.file.path) }
-            action.text = if (allOn) "ביטול הבחירה" else "בחירת החודש"
-            box.setOnClickListener { toggleGroup(h.items, !allOn) }
+            action.text = if (allOn) "✓" else ""
+            action.background = if (allOn) roundRect(pal.accentFill, a.dp(12f))
+            else roundRect(Color.TRANSPARENT, a.dp(12f), pal.muted, a.dpi(2))
+            area.contentDescription = "בחירת ${h.label}"
+            area.setOnClickListener { toggleGroup(h.items, !allOn) }
         }
     }
 
@@ -488,6 +778,7 @@ class GalleryScreen(
         }
         val shade = View(a).apply { setBackgroundColor(0x66000000) }
         val play = a.label("▶", 13f, Color.WHITE, bold = true).apply { setShadowLayer(4f, 0f, 0f, Color.BLACK) }
+        val heart = a.label("♥", 14f, Color.WHITE, bold = true).apply { setShadowLayer(4f, 0f, 0f, Color.BLACK) }
         val check = a.label("", 14f, Color.WHITE, bold = true).apply { gravity = Gravity.CENTER }
 
         init {
@@ -498,6 +789,9 @@ class GalleryScreen(
             box.addView(play, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START).apply {
                 setMargins(a.dpi(6), 0, a.dpi(6), a.dpi(4))
             })
+            box.addView(heart, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(a.dpi(6), 0, a.dpi(6), a.dpi(4))
+            })
             box.addView(check, FrameLayout.LayoutParams(a.dpi(24), a.dpi(24), Gravity.TOP or Gravity.END).apply {
                 setMargins(a.dpi(6), a.dpi(6), a.dpi(6), 0)
             })
@@ -505,19 +799,24 @@ class GalleryScreen(
 
         fun bind(m: MediaItem) {
             a.thumbs.load(m, img, cellPx)
-            val on = selected.containsKey(m.file.path)
             play.visibility = if (m.video) View.VISIBLE else View.GONE
+            marks(m)
+            box.setOnClickListener { if (selecting) toggle(m) else openViewer(m) }
+            box.setOnLongClickListener {
+                startDrag(bindingAdapterPosition, m)
+                true
+            }
+        }
+
+        /** What changes while selecting, without loading the picture again. */
+        fun marks(m: MediaItem) {
+            val on = selected.containsKey(m.file.path)
+            heart.visibility = if (m.favorite) View.VISIBLE else View.GONE
             shade.visibility = if (on) View.VISIBLE else View.GONE
             check.visibility = if (selecting) View.VISIBLE else View.GONE
             check.text = if (on) "✓" else ""
             check.background = if (on) roundRect(pal.accentFill, a.dp(12f))
             else roundRect(0x33000000, a.dp(12f), Color.WHITE, a.dpi(2))
-            box.setOnClickListener { if (selecting) toggle(m) else openViewer(m) }
-            box.setOnLongClickListener {
-                selecting = true
-                toggle(m)
-                true
-            }
         }
     }
 }

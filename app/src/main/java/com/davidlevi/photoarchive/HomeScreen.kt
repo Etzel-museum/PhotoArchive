@@ -6,7 +6,7 @@ import android.view.View
 import android.widget.LinearLayout
 
 /**
- * Big buttons for the everyday actions, a summary with the backup state on top,
+ * The "manage" tab: big buttons for the everyday actions, a summary with the backup state on top,
  * and the occasional ones (moving from Google, settings) as smaller buttons at the bottom.
  */
 class HomeScreen(a: MainActivity) : Screen(a) {
@@ -15,14 +15,13 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     override val view: View
 
     init {
-        val (v, body) = a.page("ארכיון תמונות", back = false)
+        val (v, body) = a.page("ניהול", back = false)
         view = v
         body.addView(a.card().apply {
             addView(summary)
             addView(backupLine.apply { setPadding(0, a.dpi(6), 0, 0) })
             setOnClickListener { a.push(BackupScreen(a)) }
         }, lp(MATCH, WRAP).apply { bottomMargin = a.dpi(8) })
-        body.addView(big("התמונות שלי", "צפייה, סינון ומחיקה") { a.push(GalleryScreen(a, ArchiveLibrary(a))) })
         body.addView(big("איסוף תמונות מהטלפון", "העברת התמונות מהגלריה לארכיון") { a.push(ScanScreen(a)) })
         body.addView(big("וואטסאפ", "גיבוי הצ'אטים וניקוי תמונות וסרטונים") { a.push(WhatsAppScreen(a)) })
         body.addView(big("גיבוי", "למחשב בבית ולדיסק נייד") { a.push(BackupScreen(a)) })
@@ -70,6 +69,6 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             days <= 14 -> "✓ גיבוי אחרון: לפני $days ימים"
             else -> "⚠ הגיבוי האחרון היה לפני $days ימים"
         }
-        backupLine.setTextColor(if (last == 0L || days > 14) pal.warn else pal.text)
+        backupLine.setTextColor(if (cfg.backupLate) pal.warn else pal.text)
     }
 }

@@ -38,12 +38,21 @@ class MediaItem(
     val fromGoogle: Boolean = false,
     val inPlace: Boolean = false
 ) {
+    /** year*10000+month*100+day, for day headers. */
+    val day: Int = zoned(time).let { it.year * 10000 + it.monthValue * 100 + it.dayOfMonth }
     /** year*100+month, for month headers and the year filter. */
-    val ym: Int = zoned(time).let { it.year * 100 + it.monthValue }
+    val ym: Int get() = day / 100
     /** What the photo shows (Kind bits), -1 = not analysed; filled in by the gallery. */
     @Volatile var kinds: Int = -1
     /** In the PC backup (same size as when copied); filled in by the gallery. */
     @Volatile var backedUp: Boolean = false
+    @Volatile var favorite: Boolean = false
+    /** For an archived copy of WhatsApp files: those files. Filled in by [ArchiveLibrary]. */
+    var twins: List<MediaItem> = emptyList()
+    /** A WhatsApp file whose archived copy is shown instead of it. Filled in by [ArchiveLibrary]. */
+    var copied: Boolean = false
+    /** The file and its [twins]: what deleting this item removes. */
+    fun allPaths(): List<String> = listOf(file.path) + twins.map { it.file.path }
     val isWhatsApp: Boolean get() = src == Src.WHATSAPP || src == Src.WA_RECEIVED || src == Src.WA_SENT
 }
 

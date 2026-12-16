@@ -17,8 +17,16 @@ class Thumbs {
     private val pool = Executors.newFixedThreadPool(3)
     private val ui = Handler(Looper.getMainLooper())
 
+    /** The thumbnail sizes used so far; the same photo may be cached in more than one. */
+    private val sizes = java.util.concurrent.CopyOnWriteArraySet<Int>()
+
+    /** A thumbnail already in memory, the biggest there is, or null. */
+    fun peek(item: MediaItem): Bitmap? =
+        sizes.sortedDescending().firstNotNullOfOrNull { cache.get("${item.file.path}@$it") }
+
     fun load(item: MediaItem, iv: ImageView, sizePx: Int) {
-        val key = item.file.path
+        val key = "${item.file.path}@$sizePx"
+        sizes.add(sizePx)
         iv.tag = key
         cache.get(key)?.let { iv.setImageBitmap(it); return }
         iv.setImageDrawable(null)

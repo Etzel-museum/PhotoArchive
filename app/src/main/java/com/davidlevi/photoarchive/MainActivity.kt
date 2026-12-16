@@ -45,6 +45,10 @@ abstract class Screen(val a: MainActivity) {
     abstract val view: View
     /** Called each time the screen comes to the front, also when returning from another app. */
     open fun onShow() {}
+    /** Called when the screen is covered, closed, or the app goes to the background. */
+    open fun onHide() {}
+    /** The tab of this screen was tapped while it is already open. */
+    open fun onReselect() {}
     /** True if the back press was handled inside the screen (e.g. it ended a selection). */
     open fun onBack(): Boolean = false
 }
@@ -86,6 +90,11 @@ class MainActivity : Activity() {
         if (top is PermissionScreen) { if (hasAccess()) start() } else top.onShow()
     }
 
+    override fun onPause() {
+        super.onPause()
+        stack.lastOrNull()?.onHide()
+    }
+
     fun hasAccess(): Boolean = hasStorageAccess()
 
     fun requestAccess() {
@@ -111,17 +120,18 @@ class MainActivity : Activity() {
         stack.clear()
         async({ archive.ensure(); archive.purgeTrash(); Updater.cleanup(this); Takeout.backfillGoogleMarks(archive) }) {}
         AutoWork.schedule(this)
-        push(HomeScreen(this))
+        push(RootScreen(this))
     }
 
     fun push(s: Screen) {
+        stack.lastOrNull()?.onHide()
         stack += s
         display(s)
     }
 
     fun pop() {
         if (stack.size <= 1) { finish(); return }
-        stack.removeAt(stack.size - 1)
+        stack.removeAt(stack.size - 1).onHide()
         display(stack[stack.size - 1])
     }
 
