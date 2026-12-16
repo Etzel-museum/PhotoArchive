@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.media.MediaPlayer
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.util.Size
@@ -72,6 +73,13 @@ class ViewerScreen(
         addView(clock)
     }
     private val ticker = Runnable { tick() }
+    /** The player inside [video] while one is open, for exact seeking. */
+    private var player: MediaPlayer? = null
+    /** A seek is running; [nextSeek] (-1 = none) is where to go when it ends. */
+    private var seeking = false
+    private var nextSeek = -1
+    private var dragging = false
+    private var resume = false
 
     private val topBar = a.hbox().apply {
         setBackgroundColor(0x66000000)
@@ -142,12 +150,21 @@ class ViewerScreen(
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    video.seekTo(progress)
+                    seekTo(progress)
                     showClock(progress)
                 }
             }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
+            // Paused while the finger is on the bar, so the picture shows the chosen moment.
+            override fun onStartTrackingTouch(s: SeekBar?) {
+                dragging = true
+                resume = video.isPlaying
+                video.pause()
+            }
+            override fun onStopTrackingTouch(s: SeekBar?) {
+                dragging = false
+                if (resume) video.start()
+                tick()
+            }
         })
         showInfo()
     }
@@ -188,7 +205,9 @@ class ViewerScreen(
         videoBar.visibility = View.VISIBLE
         seek.progress = 0
         clock.text = ""
-        video.setOnPreparedListener {
+        video.setOnPreparedListener { mp ->
+            player = mp
+            mp.setOnSeekCompleteListener { seekDone() }
             seek.max = max(1, video.duration)
             video.start()
             tick()
@@ -205,6 +224,10 @@ class ViewerScreen(
     private fun stopVideo() {
         if (videoBox.visibility != View.VISIBLE) return
         videoBar.removeCallbacks(ticker)
+        player = null
+        seeking = false
+        nextSeek = -1
+        dragging = false
         video.stopPlayback()
         videoBox.visibility = View.GONE
         videoBar.visibility = View.GONE
@@ -212,12 +235,33 @@ class ViewerScreen(
         bottomBar.visibility = View.VISIBLE
     }
 
+    /**
+     * Goes to that exact moment. The plain VideoView.seekTo stops at the nearest key frame, which can be
+     * seconds away. One seek at a time: while dragging, only the newest place waits for its turn.
+     */
+    private fun seekTo(ms: Int) {
+        val p = player ?: return
+        if (seeking) {
+            nextSeek = ms
+            return
+        }
+        seeking = true
+        runCatching { p.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST) }.onFailure { seeking = false }
+    }
+
+    private fun seekDone() {
+        seeking = false
+        val to = nextSeek
+        nextSeek = -1
+        if (to >= 0) seekTo(to) else tick()
+    }
+
     private fun tick() {
         videoBar.removeCallbacks(ticker)
         if (videoBox.visibility != View.VISIBLE) return
         pauseBtn.text = if (video.isPlaying) "❚❚" else "▶"
         val at = video.currentPosition
-        if (!seek.isPressed) {
+        if (!dragging && !seeking) {
             seek.progress = at
             showClock(at)
         }
