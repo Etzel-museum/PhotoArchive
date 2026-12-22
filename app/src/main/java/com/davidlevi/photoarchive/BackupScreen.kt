@@ -82,12 +82,16 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         }
         c.addView(a.button("גיבוי עכשיו", pal, pal.accentFill) { runPc() }, buttonLp())
         c.addView(a.button("בדיקה שהכול באמת נמצא במחשב", pal) { verifyPc() }, buttonLp())
-        c.addView(check("גיבוי אוטומטי (כשהטלפון בטעינה וב-WiFi בבית)", cfg.auto) {
+        c.addView(check("גיבוי אוטומטי (כשהטלפון בטעינה ומחובר למחשב)", cfg.auto) {
             cfg.auto = it
             AutoWork.schedule(a)
         }, buttonLp())
         c.addView(check("לגבות גם את התמונות והסרטונים של וואטסאפ", cfg.includeWa) { cfg.includeWa = it; build() })
         c.addView(a.button("שינוי פרטי החיבור", pal) { a.push(BackupSetupScreen(a)) }, buttonLp())
+        c.addView(a.label("גיבוי בלי WiFi: נקודה חמה או כבל USB", 15f, pal.accent, bold = true).apply {
+            setPadding(0, a.dpi(12), 0, 0)
+            setOnClickListener { noWifiHelp(a) }
+        })
     }
 
     private fun runPc() {
@@ -95,7 +99,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         val p = a.Progress("מגבה למחשב…")
         a.job("גיבוי למחשב", {
             p.update("מתחבר למחשב", 0, 0)
-            SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
+            SmbTarget.openSaved(a, cfg).use { t ->
                 val owner = Backup.checkOwner(t, cfg.name, cfg)
                 if (owner == Backup.Owner.OTHER_PHONE) {
                     error("במחשב כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר. אפשר לבחור שם אחר ב„שינוי פרטי החיבור“.")
@@ -121,7 +125,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         val p = a.Progress("בודק את הגיבוי במחשב…")
         a.job("בדיקת הגיבוי", {
             p.update("מתחבר למחשב", 0, 0)
-            SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
+            SmbTarget.openSaved(a, cfg).use { t ->
                 val owner = Backup.checkOwner(t, cfg.name, cfg)
                 if (owner == Backup.Owner.OTHER_PHONE) error("במחשב יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
                 val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
@@ -280,6 +284,22 @@ class BackupScreen(a: MainActivity) : Screen(a) {
     }
 }
 
+/** How to back up through the phone's hotspot or a USB cable, and why it costs nothing from the data plan. */
+fun noWifiHelp(a: MainActivity) {
+    AlertDialog.Builder(a).setTitle("גיבוי בלי WiFi")
+        .setMessage(
+            "אפשר לחבר את המחשב ישירות לטלפון, בלי ה-WiFi של הבית:\n\n" +
+                "• נקודה חמה: מדליקים בטלפון „נקודה חמה“ ומחברים אליה את המחשב.\n" +
+                "• כבל USB: מחברים את הטלפון למחשב, ובהגדרות הטלפון מדליקים „שיתוף אינטרנט ב-USB“ (USB tethering).\n\n" +
+                "בפעם הראשונה ברשת כזו, במחשב: הגדרות ← רשת ואינטרנט ← החיבור ← לבחור „רשת פרטית“. " +
+                "ברשת „ציבורית“ Windows חוסם שיתוף קבצים.\n\n" +
+                "הגיבוי עצמו לא עובר באינטרנט ולא נספר בחבילת הגלישה. אבל המחשב עלול לגלוש דרך הטלפון " +
+                "(עדכונים, OneDrive), ולכן כדאי לכבות בטלפון „נתונים ניידים“ בזמן הגיבוי.\n\n" +
+                "כתובת המחשב משתנה בכל חיבור כזה; האפליקציה מוצאת אותו לבד, אחרי שהתחברה אליו פעם אחת מגרסה 0.5.2."
+        )
+        .setPositiveButton("הבנתי", null).show()
+}
+
 /** Connection details for the PC's shared folder, checked before they are saved. */
 class BackupSetupScreen(a: MainActivity) : Screen(a) {
     private val cfg = BackupConfig(a)
@@ -301,7 +321,7 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             if (note != null) body.addView(a.label(note, 13f, pal.muted))
         }
         body.addView(a.label(
-            "פרטי החיבור נשמרים מוצפנים בטלפון. האפליקציה מתחברת רק למחשב ברשת הביתית, בחיבור מוצפן.",
+            "פרטי החיבור נשמרים מוצפנים בטלפון. האפליקציה מתחברת רק למחשב שנמצא באותה רשת כמו הטלפון (WiFi, נקודה חמה או כבל USB), בחיבור מוצפן.",
             14f, pal.text2
         ))
         row("שם הגיבוי שלך", name, "כל בן משפחה מקבל במחשב תיקייה משלו בשם הזה.")
@@ -327,13 +347,14 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun findPcs() {
-        val wait = AlertDialog.Builder(a).setMessage("מחפש מחשבים ברשת הביתית…").setCancelable(false).show()
-        a.async({ Lan.findPcs() }) { pcs ->
+        val wait = AlertDialog.Builder(a).setMessage("מחפש מחשבים ברשתות שהטלפון מחובר אליהן…").setCancelable(false).show()
+        a.async({ Lan.findPcs(a) }) { pcs ->
             wait.dismiss()
             if (pcs.isEmpty()) {
                 AlertDialog.Builder(a).setMessage(
-                    "לא נמצאו מחשבים עם תיקייה משותפת. האם הטלפון מחובר ל-WiFi של הבית, והמחשב דלוק?"
-                ).setPositiveButton("אישור", null).show()
+                    "לא נמצאו מחשבים עם תיקייה משותפת. האם המחשב דלוק, ומחובר לאותה רשת כמו הטלפון " +
+                        "(ה-WiFi של הבית, הנקודה החמה של הטלפון או כבל USB)? אם כן, ייתכן שברשת הזו Windows חוסם שיתוף קבצים."
+                ).setPositiveButton("אישור", null).setNeutralButton("נקודה חמה או כבל") { _, _ -> noWifiHelp(a) }.show()
                 return@async
             }
             AlertDialog.Builder(a).setTitle("מחשבים שנמצאו")
@@ -356,14 +377,14 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
         val wait = AlertDialog.Builder(a).setMessage("מתחבר למחשב…").setCancelable(false).show()
         a.async({
             runCatching {
-                SmbTarget.open(h, s, u, pw).use { t ->
+                SmbTarget.open(a, h, s, u, pw).use { t ->
                     val o = Backup.checkOwner(t, n, cfg, takeOver)
-                    o to (if (o == Backup.Owner.OTHER_PHONE) "" else Backup.destKey(a.archive, t, n, o, "pc"))
+                    Triple(o, if (o == Backup.Owner.OTHER_PHONE) "" else Backup.destKey(a.archive, t, n, o, "pc"), t.serverGuid)
                 }
             }
         }) { r ->
             wait.dismiss()
-            val (owner, key) = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
+            val (owner, key, guid) = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
             if (owner == Backup.Owner.OTHER_PHONE) {
                 AlertDialog.Builder(a).setTitle("השם כבר תפוס")
                     .setMessage("במחשב כבר יש גיבוי בשם „$n“ מטלפון אחר. זה אתה, בטלפון חדש?")
@@ -376,6 +397,7 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             cfg.share = s
             cfg.user = u
             cfg.password = pw
+            cfg.pcGuid = guid
             if (key != cfg.pcDest) { cfg.lastPc = 0; cfg.lastError = null }
             cfg.pcDest = key
             AutoWork.schedule(a)

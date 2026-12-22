@@ -14,6 +14,7 @@ import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import android.content.Context
 import java.io.Closeable
 import java.io.File
 import java.io.InputStream
@@ -151,7 +152,9 @@ class SmbTarget private constructor(
     private val conn: Connection,
     private val session: Session,
     private val share: DiskShare,
-    override val label: String
+    override val label: String,
+    /** The PC's own id (sent before logging in). */
+    val serverGuid: String
 ) : BackupTarget() {
     private val made = HashSet<String>()
 
@@ -229,18 +232,63 @@ class SmbTarget private constructor(
     }
 
     companion object {
+        private fun config() = SmbConfig.builder()
+            .withDialects(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0)
+            .withEncryptData(true)
+            .withSigningRequired(true)
+            .withTimeout(30, TimeUnit.SECONDS)
+            .withSoTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        /**
+         * The PC's own id, which every Windows PC sends before any login. Used to recognise the backup PC
+         * at a new address without sending the password to any other computer on the network.
+         */
+        private fun guidAt(ip: String): String? {
+            val client = SMBClient(config())
+            return try {
+                client.connect(ip).use { it.connectionContext.serverGuid?.toString() }
+            } catch (e: Exception) {
+                null
+            } finally {
+                client.close()
+            }
+        }
+
+        /**
+         * Opens the saved PC's share. On a hotspot or a USB cable the PC gets a new address almost every
+         * time, so if it isn't at the saved one, the networks the phone is on are searched for the same PC
+         * (by its id) and the new address is saved. The password is only ever sent to that PC.
+         */
+        fun openSaved(ctx: Context, cfg: BackupConfig): SmbTarget {
+            val pw = cfg.password ?: ""
+            val guid = cfg.pcGuid
+            if (guid.isEmpty()) {
+                // Set up before 0.5.2: learn the PC's id on the first connection.
+                val t = open(ctx, cfg.host, cfg.share, cfg.user, pw)
+                if (t.serverGuid.isNotEmpty()) cfg.pcGuid = t.serverGuid
+                return t
+            }
+            // Still at the saved address: connect there (a wrong password or share is reported as is).
+            val saved = Lan.resolveLocal(ctx, cfg.host)?.hostAddress
+            if (saved != null && guidAt(saved) == guid) return open(ctx, saved, cfg.share, cfg.user, pw)
+            for ((ip, _) in Lan.findPcs(ctx)) {
+                if (ip == saved || guidAt(ip) != guid) continue
+                val t = open(ctx, ip, cfg.share, cfg.user, pw)
+                cfg.host = ip
+                return t
+            }
+            error(
+                if (Lan.localNets(ctx).isEmpty()) "הטלפון לא מחובר לשום רשת עם המחשב (WiFi, נקודה חמה או כבל USB)."
+                else "המחשב של הגיבוי לא נמצא ברשת. האם הוא דלוק ומחובר לאותה רשת כמו הטלפון? ברשת חדשה צריך לסמן אותה במחשב כ„רשת פרטית“."
+            )
+        }
+
         /** Opens the share; throws with a message meant for the user if it can't. */
-        fun open(host: String, shareName: String, user: String, password: String): SmbTarget {
-            val addr = Lan.resolveLocal(host)
-                ?: error("הכתובת „$host“ אינה ברשת הביתית, או שהמחשב לא נמצא. האפליקציה מתחברת רק למחשבים בבית.")
-            val config = SmbConfig.builder()
-                .withDialects(SMB2Dialect.SMB_3_1_1, SMB2Dialect.SMB_3_0_2, SMB2Dialect.SMB_3_0)
-                .withEncryptData(true)
-                .withSigningRequired(true)
-                .withTimeout(30, TimeUnit.SECONDS)
-                .withSoTimeout(60, TimeUnit.SECONDS)
-                .build()
-            val client = SMBClient(config)
+        fun open(ctx: Context, host: String, shareName: String, user: String, password: String): SmbTarget {
+            val addr = Lan.resolveLocal(ctx, host)
+                ?: error("המחשב „$host“ לא נמצא ברשת שהטלפון מחובר אליה (WiFi, נקודה חמה או כבל USB). האפליקציה מתחברת רק למחשב שנמצא איתו באותה רשת.")
+            val client = SMBClient(config())
             try {
                 val conn = runCatching { client.connect(addr.hostAddress) }.getOrElse {
                     error("אין חיבור למחשב ${addr.hostAddress}. האם הוא דלוק ומחובר לאותה רשת?")
@@ -250,7 +298,8 @@ class SmbTarget private constructor(
                     .getOrElse { conn.close(); error("שם המשתמש או הסיסמה של המחשב לא נכונים.") }
                 val share = runCatching { session.connectShare(shareName) as DiskShare }
                     .getOrElse { session.close(); conn.close(); error("לא נמצאה במחשב תיקייה משותפת בשם „$shareName“, או שאין למשתמש הרשאה אליה.") }
-                return SmbTarget(client, conn, session, share, "המחשב (${addr.hostAddress})")
+                val guid = runCatching { conn.connectionContext.serverGuid?.toString() }.getOrNull() ?: ""
+                return SmbTarget(client, conn, session, share, "המחשב (${addr.hostAddress})", guid)
             } catch (e: Exception) {
                 client.close()
                 throw e

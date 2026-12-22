@@ -37,7 +37,12 @@ class BackupConfig(ctx: Context) {
 
     val pcReady: Boolean get() = name.isNotEmpty() && host.isNotEmpty() && share.isNotEmpty() && user.isNotEmpty()
 
-    /** Back up to the PC by itself, at night while charging on WiFi. */
+    /** The backup PC's own id, to find it when its address changes (hotspot, USB cable). */
+    var pcGuid: String
+        get() = p.getString("pcGuid", "") ?: ""
+        set(v) { p.edit().putString("pcGuid", v).apply() }
+
+    /** Back up to the PC by itself while charging, whenever it can be reached (WiFi, hotspot or USB cable). */
     var auto: Boolean
         get() = p.getBoolean("auto", true)
         set(v) { p.edit().putBoolean("auto", v).apply() }

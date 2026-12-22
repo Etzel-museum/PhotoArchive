@@ -13,7 +13,8 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * The automatic run, a few times a day while the phone is charging (and on WiFi when it backs up):
+ * The automatic run, a few times a day while the phone is charging (the PC backup whenever the PC can be
+ * reached – home WiFi, the phone's hotspot or a USB cable; never through the mobile network):
  * collect new photos into the archive, copy WhatsApp's into it, then back up to the PC, then – only if turned on – delete
  * from the phone what is safely on the PC.
  */
@@ -48,7 +49,9 @@ object AutoWork {
         }
         val c = Constraints.Builder()
             .setRequiresCharging(true)
-            .setRequiredNetworkType(if (pc) NetworkType.UNMETERED else NetworkType.NOT_REQUIRED)
+            // Not "WiFi only": a hotspot or a USB cable is not WiFi to Android. SmbTarget refuses any PC
+            // that isn't on a network the phone is on, so nothing goes over the mobile network.
+            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
             .build()
         val req = PeriodicWorkRequestBuilder<AutoWorker>(6, TimeUnit.HOURS).setConstraints(c).build()
         wm.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
@@ -91,9 +94,10 @@ object AutoWork {
             }
         }
 
-        if (cfg.pcReady && cfg.auto && !stopped()) {
+        // Only on WiFi, the hotspot or a USB cable: on the mobile network alone there is no PC to reach.
+        if (cfg.pcReady && cfg.auto && !stopped() && Lan.localNets(ctx).isNotEmpty()) {
             try {
-                SmbTarget.open(cfg.host, cfg.share, cfg.user, cfg.password ?: "").use { t ->
+                SmbTarget.openSaved(ctx, cfg).use { t ->
                     val owner = Backup.checkOwner(t, cfg.name, cfg)
                     if (owner == Backup.Owner.OTHER_PHONE) {
                         error("תיקיית הגיבוי „${cfg.name}“ שייכת לטלפון אחר")

@@ -1,11 +1,15 @@
 package com.davidlevi.photoarchive
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.InterfaceAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.security.KeyStore
@@ -50,31 +54,80 @@ object Secret {
     }.getOrNull()
 }
 
-/** Home-network checks: the backup never connects anywhere outside the local network. */
+/**
+ * Local-network checks: the backup connects only to a computer on a network the phone itself is on –
+ * the home WiFi, the phone's own hotspot, or a USB cable ("USB tethering") – never through the mobile
+ * network, and never to an address outside the local network.
+ */
 object Lan {
     /** True for addresses that can only be on the local network (192.168.x.x, 10.x.x.x, 172.16–31.x.x, fe80::, fd00::). */
     fun isLocal(a: InetAddress): Boolean =
         a.isSiteLocalAddress || a.isLinkLocalAddress ||
             (a is Inet6Address && (a.address[0].toInt() and 0xFE) == 0xFC)
 
-    /** Resolves [host] and returns its address only if it is on the local network. */
-    fun resolveLocal(host: String): InetAddress? =
-        runCatching { InetAddress.getAllByName(host.trim()).firstOrNull { isLocal(it) } }.getOrNull()
+    /** Mobile-network names some phones use (also for the extra links the carrier adds). */
+    private val MOBILE = Regex("^(rmnet|ccmni|v4-|clat|pdp|seth|wwan|rev_rmnet|tun|ipsec|dummy)")
 
-    /** The phone's own IPv4 address on the WiFi, e.g. 192.168.1.23. */
-    private fun ownAddress(): ByteArray? =
-        NetworkInterface.getNetworkInterfaces()?.toList()
-            ?.filter { it.isUp && !it.isLoopback }
-            ?.flatMap { it.inetAddresses.toList() }
-            ?.firstOrNull { it.address.size == 4 && it.isSiteLocalAddress }?.address
+    /** Interfaces of the mobile network and of a VPN: their addresses may look local, but they are not. */
+    @Suppress("DEPRECATION")
+    private fun mobileIfaces(ctx: Context): Set<String> {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
+        return cm.allNetworks.mapNotNull { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                cm.getLinkProperties(n)?.interfaceName
+            } else null
+        }.toSet()
+    }
 
-    /** Computers on the home network that accept shared-folder connections (port 445), with their names if known. */
-    fun findPcs(): List<Pair<String, String?>> {
-        val me = ownAddress() ?: return emptyList()
+    /** The phone's own addresses on local networks (WiFi, its hotspot, USB tethering), with their network size. */
+    fun localNets(ctx: Context): List<InterfaceAddress> {
+        val mobile = mobileIfaces(ctx)
+        return (NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList())
+            .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
+            .filter { it.name !in mobile && !MOBILE.containsMatchIn(it.name) }
+            .flatMap { it.interfaceAddresses }
+            .filter { it.address != null && isLocal(it.address) }
+    }
+
+    private fun samePrefix(x: ByteArray, y: ByteArray, bits: Int): Boolean {
+        if (x.size != y.size || bits <= 0) return false
+        for (i in 0 until minOf(bits, x.size * 8)) {
+            val m = 0x80 shr (i % 8)
+            if ((x[i / 8].toInt() and m) != (y[i / 8].toInt() and m)) return false
+        }
+        return true
+    }
+
+    /** True if [a] is on a network the phone is on right now (so reaching it never uses the mobile network). */
+    fun onLink(ctx: Context, a: InetAddress): Boolean =
+        (a is Inet6Address && a.isLinkLocalAddress) ||
+            localNets(ctx).any { samePrefix(it.address.address, a.address, it.networkPrefixLength.toInt()) }
+
+    /** Resolves [host] and returns its address only if it is on a network the phone is on. */
+    fun resolveLocal(ctx: Context, host: String): InetAddress? =
+        runCatching { InetAddress.getAllByName(host.trim()).firstOrNull { isLocal(it) && onLink(ctx, it) } }.getOrNull()
+
+    /**
+     * Computers that accept shared-folder connections (port 445) on every network the phone is on,
+     * with their names if known. Each network is searched up to 254 addresses around the phone's own.
+     */
+    fun findPcs(ctx: Context): List<Pair<String, String?>> {
+        val nets = localNets(ctx).filter { it.address.address.size == 4 }
+        val mine = nets.map { it.address.hostAddress }.toSet()
+        val ips = LinkedHashSet<String>()
+        for (n in nets) {
+            val b = n.address.address.map { it.toInt() and 0xFF }
+            val bits = n.networkPrefixLength.toInt().coerceIn(24, 30)
+            val size = 1 shl (32 - bits)
+            val start = b[3] and (256 - size)
+            for (last in start + 1 until start + size - 1) ips += "${b[0]}.${b[1]}.${b[2]}.$last"
+        }
+        ips.removeAll(mine)
+        if (ips.isEmpty()) return emptyList()
         val pool = Executors.newFixedThreadPool(48)
-        val tasks = (1..254).filter { it != (me[3].toInt() and 0xFF) }.map { last ->
+        val tasks = ips.map { ip ->
             pool.submit<Pair<String, String?>?> {
-                val ip = "${me[0].toInt() and 0xFF}.${me[1].toInt() and 0xFF}.${me[2].toInt() and 0xFF}.$last"
                 try {
                     Socket().use { it.connect(InetSocketAddress(ip, 445), 500) }
                     val name = runCatching { InetAddress.getByName(ip).canonicalHostName }.getOrNull()?.takeIf { it != ip }
@@ -84,7 +137,7 @@ object Lan {
                 }
             }
         }
-        val out = tasks.mapNotNull { runCatching { it.get(5, TimeUnit.SECONDS) }.getOrNull() }
+        val out = tasks.mapNotNull { runCatching { it.get(20, TimeUnit.SECONDS) }.getOrNull() }
         pool.shutdownNow()
         return out
     }
