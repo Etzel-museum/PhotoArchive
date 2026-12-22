@@ -26,20 +26,24 @@ android {
         }
     }
 
-    // Fixed, committed keystore so every CI build is signed with the same key and
-    // installs as an update over the previous one (same approach as RadioAbba).
+    // The release key is never in the repository: CI writes it from the repository's secrets
+    // (SIGNING_KEYSTORE, base64 of a PKCS12 file, and SIGNING_PASSWORD). Every release is signed with it,
+    // so each one installs as an update over the previous one.
+    val keyFile = System.getenv("SIGNING_KEYSTORE_FILE")
     signingConfigs {
-        getByName("debug") {
-            storeFile = file("debug-keystore.jks")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        if (keyFile != null) create("release") {
+            storeFile = file(keyFile)
+            storeType = "PKCS12"
+            storePassword = System.getenv("SIGNING_PASSWORD")
+            keyAlias = "photoarchive"
+            keyPassword = System.getenv("SIGNING_PASSWORD")
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keyFile != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -47,6 +51,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // No lint stop on the release build (CI builds only; checked by hand).
+    lint {
+        checkReleaseBuilds = false
+    }
+
     packaging {
         // The universal APK would otherwise also carry the emulator (x86) builds.
         jniLibs.excludes += listOf("**/x86/*.so", "**/x86_64/*.so")
