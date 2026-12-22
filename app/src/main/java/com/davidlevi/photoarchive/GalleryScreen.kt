@@ -315,6 +315,11 @@ class GalleryScreen(
         shown = all.filter { matches(it) }
         if (bySize) shown = shown.sortedByDescending { it.size }
         rows = makeRows(shown)
+        // What the filter hides is no longer selected: nothing may be deleted without being seen.
+        if (selected.isNotEmpty()) {
+            selected.keys.retainAll(shown.mapTo(HashSet()) { it.file.path })
+            if (selected.isEmpty()) selecting = false
+        }
 
         yearChip.text = "${year ?: "כל השנים"} ▾"
         typeChip.text = "${arrayOf("תמונות וסרטונים", "רק תמונות", "רק סרטונים")[type]} ▾"

@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -63,8 +64,42 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private var firstResume = true
 
+    /**
+     * Keeps the whole activity (windows included) in the light or dark mode it was opened in; [refreshTheme]
+     * moves it to the phone's current one at a quiet moment. Left to Android, the switch at sunset would close
+     * a running job's window and its summary.
+     */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        applyOverrideConfiguration(Configuration().apply {
+            fontScale = 0f // "not set": keep the phone's
+            uiMode = base.resources.configuration.uiMode
+        })
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshTheme()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshTheme()
+    }
+
+    /** The phone's own light/dark mode, now and when this activity was opened. */
+    private fun phoneNight() = applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    private var openedNight = 0
+
+    /** Only on the main screen, with no dialog open (it would take the focus) and no job running. */
+    private fun refreshTheme() {
+        if (phoneNight() == openedNight) return
+        if (stack.size == 1 && hasWindowFocus() && Jobs.current.get() == null) recreate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openedNight = phoneNight()
         pal = Palette.of(this)
         archive = Archive.get(this)
         thumbs = Thumbs()
@@ -112,19 +147,26 @@ class MainActivity : Activity() {
             }
         } else {
             requestPermissions(
-                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), ASK_STORAGE
             )
         }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (hasAccess()) start()
+        // Only the storage permission: start() opens the main screen, which must not happen during a job.
+        if (requestCode == ASK_STORAGE && hasAccess()) start()
     }
 
     private fun start() {
         stack.clear()
-        async({ archive.ensure(); archive.purgeTrash(); Updater.cleanup(this); Takeout.backfillGoogleMarks(archive) }) {}
+        async({
+            archive.ensure()
+            archive.purgeTrash()
+            // Not while a job runs (the app was closed and opened again meanwhile): it may be downloading the update.
+            if (Jobs.current.get() == null) Updater.cleanup(this)
+            Takeout.backfillGoogleMarks(archive)
+        }) {}
         AutoWork.schedule(this)
         push(RootScreen(this))
     }
@@ -139,6 +181,7 @@ class MainActivity : Activity() {
         if (stack.size <= 1) { finish(); return }
         stack.removeAt(stack.size - 1).onHide()
         display(stack[stack.size - 1])
+        refreshTheme()
     }
 
     private fun display(s: Screen) {
@@ -196,16 +239,21 @@ class MainActivity : Activity() {
             JobService.start(applicationContext, name, if (progress.canStop) progress.cancel else null)
         }
         Thread {
-            val r = runCatching {
-                try { work() } finally {
-                    Jobs.current.set(null)
-                    if (progress != null) JobService.stop(applicationContext, visible)
-                }
-            }
+            val r = runCatching(work)
+            // Before another job may start, or this would end that one's notification.
+            if (progress != null) JobService.stop(
+                applicationContext, visible, r.exceptionOrNull()?.let { it.message ?: "שגיאה" }, hasSummary = !isDestroyed
+            )
+            Jobs.current.set(null)
             ui.post {
                 progress?.close()
                 if (isDestroyed) return@post
-                r.onSuccess(done).onFailure { toast("שגיאה: ${it.message}") }
+                r.onSuccess(done).onFailure {
+                    // A window, not a passing message: whoever left the app meanwhile should still see it.
+                    if (progress == null) toast("שגיאה: ${it.message}")
+                    else AlertDialog.Builder(this).setTitle("$name – לא הושלם").setMessage(it.message ?: "שגיאה")
+                        .setPositiveButton("אישור", null).show()
+                }
             }
         }.start()
         return true
@@ -226,7 +274,7 @@ class MainActivity : Activity() {
                 addView(bar, lp(MATCH, WRAP))
             })
             .setCancelable(false)
-            .apply { if (canStop) setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר אחרי הקובץ הנוכחי…") } }
+            .apply { if (canStop) setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר…") } }
             .show()
 
         init {
@@ -258,7 +306,12 @@ class MainActivity : Activity() {
         val p = getSharedPreferences("prefs", MODE_PRIVATE)
         if (p.getBoolean("askedNotifications", false)) return
         p.edit().putBoolean("askedNotifications", true).apply()
-        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASK_NOTIFICATIONS)
+    }
+
+    private companion object {
+        const val ASK_STORAGE = 1
+        const val ASK_NOTIFICATIONS = 41
     }
 
     fun post(r: () -> Unit) {

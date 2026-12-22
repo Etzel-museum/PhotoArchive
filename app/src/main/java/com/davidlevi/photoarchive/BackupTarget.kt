@@ -17,10 +17,30 @@ import com.hierynomus.smbj.share.DiskShare
 import android.content.Context
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
+
+/** Thrown when copying or comparing a big file is stopped in the middle (by the user or the time limit). */
+class Stopped : Exception("נעצר")
+
+/** An unfinished copy in the backup, open for writing and for reading back. Opening it keeps what it already holds. */
+interface PartFile : Closeable {
+    /** Writes the first [n] bytes of [buf] at [at]. */
+    fun write(at: Long, buf: ByteArray, n: Int)
+    /** Reads up to [n] bytes from [at] into [buf], from [off]; -1 at the end of the file. */
+    fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int
+    /** Puts everything written so far on the disk itself, so a power cut there can't undo it. */
+    fun flush()
+}
+
+/** How much of each big file already arrived and was checked, so that its copy goes on from there next time. */
+interface Partials {
+    fun get(path: String): String?
+    fun set(path: String, state: String?)
+}
 
 /**
  * Where a backup goes: a shared folder on a PC, or a disk plugged into the phone.
@@ -34,7 +54,9 @@ abstract class BackupTarget : Closeable {
     /** Size of the file at [path], or -1 if there is none. */
     abstract fun size(path: String): Long
     abstract fun mkdirs(dir: String)
-    protected abstract fun openWrite(path: String): OutputStream
+    /** Free space there in bytes, or -1 if it isn't known. */
+    abstract fun free(): Long
+    protected abstract fun openPart(path: String): PartFile
     protected abstract fun openRead(path: String): InputStream
     /** Renames; with [replace] = false it fails if [to] exists. */
     protected abstract fun rename(from: String, to: String, replace: Boolean): Boolean
@@ -43,6 +65,17 @@ abstract class BackupTarget : Closeable {
     protected abstract fun delete(path: String)
     /** Removes the folder only if it is empty. */
     protected abstract fun removeEmptyDir(path: String)
+
+    /** A small file known to be there ([Backup.checkOwner] sets it), for [alive]. */
+    var probe = ""
+    protected var dead = false
+        private set
+
+    /** Whether the target still answers. Once it doesn't, it isn't asked again (each try takes half a minute). */
+    fun alive(): Boolean {
+        if (!dead && probe.isNotEmpty() && runCatching { size(probe) }.getOrDefault(-1L) < 0) dead = true
+        return !dead
+    }
 
     private fun isChatPath(path: String) = path.split('/').let { it.size > 3 && it[1] == Backup.CHATS && ".." !in it }
 
@@ -60,43 +93,118 @@ abstract class BackupTarget : Closeable {
         if (isChatPath(path)) runCatching { removeEmptyDir(path) }
     }
 
+    private val mine by lazy { ByteArray(BLOCK) }
+    private val theirs by lazy { ByteArray(BLOCK) }
+
     /**
-     * Copies [src] to [path]: written under a temporary name, read back and compared byte for byte,
-     * and only then given its real name. Never replaces an existing file.
+     * Copies [src] to [path] under a temporary name, and only then gives it its real name. Works in steps
+     * of [STEP] bytes: each is written, put on the disk itself, read back and compared byte for byte.
+     * A copy that was stopped or cut off in the middle goes on after the last checked step ([partials]).
+     * Never replaces an existing file. Throws [Stopped] when [stop] says so between steps.
      */
-    fun put(src: File, path: String, time: Long): Boolean {
+    fun put(src: File, path: String, time: Long, partials: Partials, stop: () -> Boolean): Boolean {
         val tmp = "$path.part"
-        if (size(tmp) >= 0) deletePart(tmp)
+        val len = src.length()
+        val modified = src.lastModified()
+        val id = "$len:$modified:"
+        val there = size(tmp)
+        var at = partials.get(path)?.takeIf { it.startsWith(id) }?.substring(id.length)?.toLongOrNull() ?: 0L
+        if (at < 0 || at > there || at > len) at = 0L
+        if (at == 0L && there >= 0) deletePart(tmp)
         try {
-            openWrite(tmp).use { o -> src.inputStream().use { it.copyTo(o, 1 shl 16) } }
-            if (!same(src, tmp)) { deletePart(tmp); return false }
-            if (!rename(tmp, path, false)) { deletePart(tmp); return false }
+            var same = true
+            openPart(tmp).use { p ->
+                RandomAccessFile(src, "r").use { s ->
+                    while (same && at < len) {
+                        if (stop()) throw Stopped()
+                        val n = minOf(STEP, len - at)
+                        same = step(s, p, at, n)
+                        at += n
+                        if (same && at < len) partials.set(path, id + at)
+                    }
+                }
+            }
+            // The whole file and nothing after it, and it didn't change while it was copied.
+            same = same && size(tmp) == len && src.length() == len && src.lastModified() == modified
+            if (!same || !rename(tmp, path, false)) {
+                partials.set(path, null)
+                deletePart(tmp)
+                return false
+            }
+        } catch (e: Stopped) {
+            throw e
         } catch (e: Exception) {
-            runCatching { deletePart(tmp) }
+            // What arrived is kept for next time, unless there is nothing to keep or no room for the rest.
+            val keep = this !is FileTarget && partials.get(path) != null
+            if (alive() && (!keep || free() in 0 until STEP)) {
+                partials.set(path, null)
+                runCatching { deletePart(tmp) }
+            }
             throw e
         }
+        partials.set(path, null)
         runCatching { setTime(path, time) }
         return true
     }
 
+    /** Writes [n] bytes of [s] from [at], and checks that exactly they arrived. */
+    private fun step(s: RandomAccessFile, p: PartFile, at: Long, n: Long): Boolean {
+        s.seek(at)
+        var done = 0L
+        while (done < n) {
+            val k = minOf(BLOCK.toLong(), n - done).toInt()
+            if (fill(k) { off, c -> s.read(mine, off, c) } != k) return false // the file got shorter meanwhile
+            p.write(at + done, mine, k)
+            done += k
+        }
+        p.flush()
+        s.seek(at)
+        done = 0L
+        while (done < n) {
+            val k = minOf(BLOCK.toLong(), n - done).toInt()
+            if (fill(k) { off, c -> s.read(mine, off, c) } != k) return false
+            if (fill(k) { off, c -> p.read(at + done + off, theirs, off, c) } != k) return false
+            if (!equal(k)) return false
+            done += k
+        }
+        return true
+    }
+
+    /** Calls [read] (offset, how many) until [n] bytes came or the end was reached; returns how many came. */
+    private inline fun fill(n: Int, read: (Int, Int) -> Int): Int {
+        var got = 0
+        while (got < n) {
+            val r = read(got, n - got)
+            if (r <= 0) break
+            got += r
+        }
+        return got
+    }
+
+    /** Whether the first [n] bytes of the two blocks are the same. */
+    private fun equal(n: Int): Boolean {
+        if (n == BLOCK) return mine.contentEquals(theirs)
+        for (i in 0 until n) if (mine[i] != theirs[i]) return false
+        return true
+    }
+
     /** True if the file at [path] holds exactly [src]'s bytes (reads it back over the network). */
-    fun same(src: File, path: String): Boolean {
+    fun same(src: File, path: String, stop: () -> Boolean = { false }): Boolean {
         if (size(path) != src.length()) return false
-        var same = true
-        src.inputStream().buffered(1 shl 16).use { a ->
-            openRead(path).buffered(1 shl 16).use { b ->
-                val ba = ByteArray(1 shl 16)
-                val bb = ByteArray(1 shl 16)
-                while (same) {
-                    val n1 = readAll(a, ba)
-                    val n2 = readAll(b, bb)
-                    if (n1 != n2) same = false
-                    else if (n1 == 0) break
-                    else if (!ba.copyOf(n1).contentEquals(bb.copyOf(n2))) same = false
+        return src.inputStream().use { a ->
+            openRead(path).use { b ->
+                var same = true
+                var more = true
+                while (same && more) {
+                    if (stop()) throw Stopped()
+                    val n1 = fill(BLOCK) { off, c -> a.read(mine, off, c) }
+                    val n2 = fill(BLOCK) { off, c -> b.read(theirs, off, c) }
+                    same = n1 == n2 && equal(n1)
+                    more = n1 == BLOCK
                 }
+                same
             }
         }
-        return same
     }
 
     /**
@@ -109,18 +217,18 @@ abstract class BackupTarget : Closeable {
     /** For the backup's own small files only (.owner, .meta/…): replaces what was there. */
     fun writeText(path: String, text: String) {
         val tmp = "$path.part"
-        openWrite(tmp).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        if (size(tmp) >= 0) deletePart(tmp)
+        val b = text.toByteArray(Charsets.UTF_8)
+        openPart(tmp).use { p ->
+            p.write(0, b, b.size)
+            p.flush()
+        }
         if (!rename(tmp, path, true)) deletePart(tmp)
     }
 
-    private fun readAll(s: InputStream, buf: ByteArray): Int {
-        var n = 0
-        while (n < buf.size) {
-            val r = s.read(buf, n, buf.size - n)
-            if (r < 0) break
-            n += r
-        }
-        return n
+    private companion object {
+        const val BLOCK = 1 shl 20
+        const val STEP = 32L shl 20
     }
 }
 
@@ -129,7 +237,22 @@ class FileTarget(private val base: File, override val label: String) : BackupTar
     private fun f(p: String) = File(base, p)
     override fun size(path: String): Long = f(path).let { if (it.isFile) it.length() else -1 }
     override fun mkdirs(dir: String) { f(dir).mkdirs() }
-    override fun openWrite(path: String): OutputStream = f(path).outputStream()
+    override fun free(): Long = base.usableSpace
+    override fun openPart(path: String): PartFile {
+        val r = RandomAccessFile(f(path), "rw")
+        return object : PartFile {
+            override fun write(at: Long, buf: ByteArray, n: Int) {
+                r.seek(at)
+                r.write(buf, 0, n)
+            }
+            override fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int {
+                r.seek(at)
+                return r.read(buf, off, n)
+            }
+            override fun flush() = r.fd.sync()
+            override fun close() = r.close()
+        }
+    }
     override fun openRead(path: String): InputStream = f(path).inputStream()
     override fun rename(from: String, to: String, replace: Boolean): Boolean {
         val t = f(to)
@@ -174,17 +297,20 @@ class SmbTarget private constructor(
         }
     }
 
-    override fun openWrite(path: String): OutputStream {
+    override fun free(): Long = runCatching { share.shareInformation.callerFreeSpace }.getOrDefault(-1L)
+
+    override fun openPart(path: String): PartFile {
         val file = share.openFile(
-            p(path), EnumSet.of(AccessMask.GENERIC_WRITE), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OVERWRITE_IF, EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+            p(path), EnumSet.of(AccessMask.GENERIC_READ, AccessMask.GENERIC_WRITE), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN_IF, EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
         )
-        val out = file.outputStream
-        return object : OutputStream() {
-            override fun write(b: Int) = out.write(b)
-            override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
-            override fun flush() = out.flush()
-            override fun close() { try { out.close() } finally { file.close() } }
+        return object : PartFile {
+            override fun write(at: Long, buf: ByteArray, n: Int) {
+                if (file.write(buf, at, 0, n) != n.toLong()) throw IOException("הכתיבה למחשב נקטעה")
+            }
+            override fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int = file.read(buf, at, off, n)
+            override fun flush() = file.flush()
+            override fun close() = file.close()
         }
     }
 
@@ -226,9 +352,14 @@ class SmbTarget private constructor(
     override fun removeEmptyDir(path: String) { if (share.folderExists(p(path))) share.rmdir(p(path), false) }
 
     override fun close() {
-        runCatching { share.close() }
-        runCatching { session.close() }
-        runCatching { conn.close() }
+        if (dead) {
+            // Nobody answers: just hang up, instead of waiting for each goodbye.
+            runCatching { conn.close(true) }
+        } else {
+            runCatching { share.close() }
+            runCatching { session.close() }
+            runCatching { conn.close() }
+        }
         runCatching { client.close() }
     }
 
@@ -238,7 +369,8 @@ class SmbTarget private constructor(
             .withEncryptData(true)
             .withSigningRequired(true)
             .withTimeout(30, TimeUnit.SECONDS)
-            .withSoTimeout(60, TimeUnit.SECONDS)
+            // How long the line may be silent. Not short: with many photos, listing what to copy takes a while.
+            .withSoTimeout(10, TimeUnit.MINUTES)
             .build()
 
         /**

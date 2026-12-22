@@ -34,6 +34,36 @@ object Scanner {
         return out
     }
 
+    /** Maybe still being written (a video being recorded, a download, the camera's ".pending" file). */
+    private fun unfinished(f: File) = f.name.startsWith(".") || System.currentTimeMillis() - f.lastModified() < 2 * 60_000L
+
+    /**
+     * Photos/videos still in the phone's own gallery, newest first: everything under DCIM (camera, and
+     * screenshots on many phones), the other usual screenshots folder, and the folders in [chosen].
+     */
+    fun galleryFiles(chosen: Set<String>): List<File> {
+        val top = Environment.getExternalStorageDirectory()
+        val found = LinkedHashMap<String, Array<File>>()
+        fun look(d: File, deeper: Int) {
+            if (d.path in found) return
+            val kids = d.listFiles() ?: return
+            if (kids.any { it.name == ".nomedia" }) return
+            found[d.path] = kids
+            if (deeper > 0) for (k in kids) if (!k.name.startsWith(".") && k.isDirectory) look(k, deeper - 1)
+        }
+        look(File(top, "DCIM"), 6)
+        look(File(top, "Pictures/Screenshots"), 0)
+        for (c in chosen) look(File(c), 0)
+        return found.values.flatMap { kids -> kids.filter { Media.isMedia(it) && it.isFile && !unfinished(it) } }
+            .map { it to it.lastModified() }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /** A folder chosen for automatic collecting that has no photos right now. */
+    fun emptyFolder(dir: File): Folder {
+        val rel = dir.path.removePrefix(Environment.getExternalStorageDirectory().path).trimStart('/')
+        return Folder(dir, labelFor(rel), emptyList(), 0L, true)
+    }
+
     /** Folders that directly contain photos/videos, biggest first. Skips the archive, WhatsApp and hidden folders. */
     fun findFolders(ctx: Context, archive: File): List<Folder> {
         val out = ArrayList<Folder>()
@@ -89,19 +119,19 @@ object Scanner {
         val r = MoveResult()
         archive.ensure()
         val dups = archive.dupIndex()
+        val logs = Backup.destLogs(archive)
         val cutoff = System.currentTimeMillis() - keepDays * 86_400_000L
         val files = folders.flatMap { it.files }
         for ((i, f) in files.withIndex()) {
             if (cancelled()) break
             if (i % 10 == 0) progress(i, files.size)
             if (!f.exists()) continue
-            // Maybe still being written (a video being recorded, a download, the camera's ".pending" file):
-            // left for next time.
-            if (f.name.startsWith(".") || System.currentTimeMillis() - f.lastModified() < 2 * 60_000L) { r.kept++; continue }
+            if (unfinished(f)) { r.kept++; continue } // left for next time
             val t = Media.takenTime(f)
             if (keepDays > 0 && t >= cutoff) { r.kept++; continue }
             val len = f.length()
-            when (archive.add(f, t, Media.sourceOf(f), dups)) {
+            // What was already backed up from the gallery stays marked as backed up.
+            when (archive.add(f, t, Media.sourceOf(f), dups) { dest -> for (l in logs) l.move(f, dest, len) }) {
                 Archive.Added.MOVED -> { r.moved++; r.bytes += len; r.oldPaths += f.path }
                 Archive.Added.DUPLICATE -> { r.dup++; r.oldPaths += f.path }
                 Archive.Added.FAILED -> r.failed++
@@ -110,6 +140,7 @@ object Scanner {
         }
         progress(files.size, files.size)
         archive.saveIndex()
+        for (l in logs) l.flush()
         return r
     }
 }

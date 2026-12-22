@@ -1,6 +1,9 @@
 package com.davidlevi.photoarchive
 
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.widget.CheckBox
@@ -72,6 +75,14 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         cfg.lastError?.let { c.addView(text("בפעם האחרונה: $it", pal.warn, 14f)) }
         val count = text("סופר…", pal.text2, 14f)
         c.addView(count)
+        if (cfg.auto && cfg.lastAuto > 0) {
+            val quiet = System.currentTimeMillis() - cfg.lastAuto > 3 * 86_400_000L
+            c.addView(text(
+                "הפעולה האוטומטית רצה לאחרונה: ${fmtDateTime(cfg.lastAuto)}" +
+                    (if (quiet) ". אם הטלפון היה בטעינה מאז, כנראה הוא עוצר אותה." else ""),
+                if (quiet) pal.warn else pal.text2, 14f
+            ))
+        }
         a.async({
             val key = cfg.pcDest
             val all = Backup.items(a.archive, cfg)
@@ -81,13 +92,21 @@ class BackupScreen(a: MainActivity) : Screen(a) {
             else "במחשב: ${fmtCount(done)} מתוך ${fmtCount(n)} פריטים. חסרים ${fmtCount(n - done)}."
         }
         c.addView(a.button("גיבוי עכשיו", pal, pal.accentFill) { runPc() }, buttonLp())
-        c.addView(a.button("בדיקה שהכול באמת נמצא במחשב", pal) { verifyPc() }, buttonLp())
+        c.addView(a.button("בדיקה שהכול באמת נמצא במחשב", pal) { pickVerify() }, buttonLp())
         c.addView(check("גיבוי אוטומטי (כשהטלפון בטעינה ומחובר למחשב)", cfg.auto) {
             cfg.auto = it
             AutoWork.schedule(a)
         }, buttonLp())
+        c.addView(check("לגבות גם תמונות שעוד לא עברו לארכיון (מצלמה, צילומי מסך)", cfg.includeGallery) {
+            cfg.includeGallery = it
+            build()
+        })
         c.addView(check("לגבות גם את התמונות והסרטונים של וואטסאפ", cfg.includeWa) { cfg.includeWa = it; build() })
         c.addView(a.button("שינוי פרטי החיבור", pal) { a.push(BackupSetupScreen(a)) }, buttonLp())
+        c.addView(a.label("הגיבוי האוטומטי לא פועל?", 15f, pal.accent, bold = true).apply {
+            setPadding(0, a.dpi(12), 0, 0)
+            setOnClickListener { autoHelp(a) }
+        })
         c.addView(a.label("גיבוי בלי WiFi: נקודה חמה או כבל USB", 15f, pal.accent, bold = true).apply {
             setPadding(0, a.dpi(12), 0, 0)
             setOnClickListener { noWifiHelp(a) }
@@ -108,19 +127,29 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                 val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
                 cfg.pcDest = key
                 val r = Backup.run(a.archive, cfg, t, key, { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
-                if (r.left == 0 && r.failed == 0) {
-                    cfg.lastPc = System.currentTimeMillis()
-                    cfg.lastError = null
-                    p.update("מפנה מקום לפי ההגדרה", 0, 0)
-                    Backup.autoDelete(a.archive, cfg, t, key, r)
+                if (r.left == 0) {
+                    Backup.record(cfg, r, disk = false)
+                    if (cfg.deleteMode != 0) p.update("מפנה מקום לפי ההגדרה", 0, 0)
+                    Backup.autoDelete(a.archive, cfg, t, key, r) { p.cancel.get() }
+                } else {
+                    cfg.lastError = r.stopReason
                 }
                 r
             }
         }, p) { r -> done(r, "למחשב") }
     }
 
-    /** Asks the PC about every file marked as backed up; what's missing there is copied again next time. */
-    private fun verifyPc() {
+    private fun pickVerify() {
+        AlertDialog.Builder(a).setTitle("בדיקת הגיבוי במחשב")
+            .setItems(arrayOf(
+                "בדיקה מהירה: שכל קובץ נמצא שם, בגודל הנכון",
+                "בדיקה מלאה: לקרוא כל קובץ מהמחשב ולהשוות לטלפון (לוקח בערך כמו גיבוי ראשון)"
+            )) { _, i -> verifyPc(deep = i == 1) }
+            .setNegativeButton("ביטול", null).show()
+    }
+
+    /** Asks the PC about every file marked as backed up; what's missing or damaged there is copied again next time. */
+    private fun verifyPc(deep: Boolean) {
         if (a.busy()) return
         val p = a.Progress("בודק את הגיבוי במחשב…")
         a.job("בדיקת הגיבוי", {
@@ -130,16 +159,21 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                 if (owner == Backup.Owner.OTHER_PHONE) error("במחשב יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
                 val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
                 cfg.pcDest = key
-                Backup.verify(a.archive, key, t, { d, n -> p.update("נבדקו", d, n) }, { p.cancel.get() })
+                Backup.verify(a.archive, key, t, deep, { d, n -> p.update("נבדקו", d, n) }, { p.cancel.get() })
             }
-        }, p) { missing ->
+        }, p) { r ->
+            val again = r.missing + r.damaged
+            val lines = ArrayList<String>()
+            if (p.cancel.get()) lines += "הבדיקה נעצרה לפני הסוף."
+            if (r.missing > 0) lines += "${fmtCount(r.missing)} קבצים לא נמצאו במחשב בגודל הנכון (אולי נמחקו שם)."
+            if (r.damaged > 0) lines += "${fmtCount(r.damaged)} קבצים במחשב שונים ממה שבטלפון."
+            if (again > 0) lines += "הם יועתקו שוב בגיבוי הבא."
+            if (r.lost > 0) lines += "${fmtCount(r.lost)} קבצים שגובו בעבר לא נמצאו במחשב, וגם בטלפון הם כבר לא נמצאים."
+            if (again == 0 && r.lost == 0 && !p.cancel.get()) lines += "✓ כל מה שמסומן כ„גובה“ נמצא במחשב, בגודל הנכון."
+            if (deep && r.compared > r.damaged) lines += "${fmtCount(r.compared - r.damaged)} קבצים הושוו לטלפון במלואם, וזהים לגמרי."
             AlertDialog.Builder(a).setTitle("בדיקת הגיבוי")
-                .setMessage(
-                    if (p.cancel.get()) "הבדיקה נעצרה לפני הסוף." + (if (missing > 0) " עד עכשיו חסרו ${fmtCount(missing)} קבצים." else "")
-                    else if (missing == 0) "✓ כל מה שמסומן כ„גובה“ נמצא במחשב."
-                    else "${fmtCount(missing)} קבצים לא נמצאו במחשב (אולי נמחקו שם). הם יועתקו שוב בגיבוי הבא."
-                )
-                .setPositiveButton(if (missing > 0) "גיבוי עכשיו" else "אישור") { _, _ -> if (missing > 0) runPc() }
+                .setMessage(lines.joinToString("\n"))
+                .setPositiveButton(if (again > 0) "גיבוי עכשיו" else "אישור") { _, _ -> if (again > 0) runPc() }
                 .show()
             build()
         }
@@ -148,14 +182,19 @@ class BackupScreen(a: MainActivity) : Screen(a) {
     private fun done(r: Backup.Result, where: String) {
         a.rescan(r.deletedPaths)
         val lines = mutableListOf("הועתקו $where: ${fmtCount(r.copied)} (${fmtSize(r.bytes)})")
-        if (r.failed > 0) lines += "לא הצליחו: ${fmtCount(r.failed)} – ינסו שוב בפעם הבאה."
+        if (r.failed > 0) lines += "${r.failedText()}. הם ינסו שוב בפעם הבאה."
         if (r.left > 0) lines += "נשארו להעתקה: ${fmtCount(r.left)} – אפשר להמשיך מתי שרוצים."
         r.stopReason?.let { lines += "\n$it" }
         if (r.tooBig > 0) lines += "\n${fmtCount(r.tooBig)} קבצים גדולים מ-4GB לא נכנסו לדיסק. כנראה הוא בפורמט FAT32, " +
             "שלא מקבל קבצים כאלה. אפשר לפרמט אותו במחשב ל-exFAT (זה מוחק את מה שיש עליו), או לגבות אותם למחשב."
-        if (r.copied == 0 && r.failed == 0 && r.left == 0) lines[0] = "הכול כבר היה בגיבוי ✓"
+        if (r.copied == 0 && r.failed == 0 && r.left == 0 && r.tooBig == 0) lines[0] = "הכול כבר היה בגיבוי ✓"
         if (r.deleted > 0) lines += "נמחקו מהטלפון (שמורים בגיבוי): ${fmtCount(r.deleted)} · ${fmtSize(r.freed)}"
-        AlertDialog.Builder(a).setTitle("הגיבוי הסתיים").setMessage(lines.joinToString("\n"))
+        val title = when {
+            r.left > 0 -> "הגיבוי עוד לא הושלם"
+            r.failed + r.tooBig > 0 -> "הגיבוי הסתיים, אבל לא הכול הועתק"
+            else -> "הגיבוי הסתיים"
+        }
+        AlertDialog.Builder(a).setTitle(title).setMessage(lines.joinToString("\n"))
             .setPositiveButton("אישור", null).show()
         build()
     }
@@ -166,6 +205,9 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         val c = card("גיבוי לדיסק נייד")
         c.addView(text("מחברים לטלפון דיסק או כרטיס זיכרון (בכבל USB-C), והגיבוי נשמר בו בתיקייה „${Backup.DISK_FOLDER}“."))
         if (cfg.lastDisk > 0) c.addView(text("גיבוי אחרון לדיסק: ${fmtDateTime(cfg.lastDisk)}", pal.text))
+        if (cfg.lastDisk > 0 && cfg.diskFailed > 0) {
+            c.addView(text("${fmtCount(cfg.diskFailed)} קבצים לא נכנסו אליו.", pal.warn, 14f))
+        }
         val vols = Scanner.volumes(a).drop(1).filter { it.second.path != a.archive.root.parentFile?.path }
         if (vols.isEmpty()) {
             c.addView(text("לא מחובר כרגע דיסק.", pal.text))
@@ -206,8 +248,9 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                     error("בדיסק כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
                 }
                 val key = Backup.destKey(a.archive, t, cfg.name, owner, "disk")
+                cfg.diskDest = key
                 val r = Backup.run(a.archive, cfg, t, key, { d, n -> p.update("הועתקו", d, n) }, { p.cancel.get() })
-                if (r.left == 0 && r.failed == 0) cfg.lastDisk = System.currentTimeMillis()
+                Backup.record(cfg, r, disk = true)
                 r
             }
         }, p) { r -> done(r, "לדיסק") }
@@ -256,25 +299,29 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         AlertDialog.Builder(a).setTitle("אילו קבוצות?")
             .setMultiChoiceItems(groups, on) { _, i, v -> on[i] = v }
             .setPositiveButton("המשך") { _, _ ->
-                cfg.deleteGroups = groups.filterIndexed { i, _ -> on[i] }.toSet()
-                if (cfg.deleteGroups.isNotEmpty()) pickDays(1)
+                val chosen = groups.filterIndexed { i, _ -> on[i] }.toSet()
+                if (chosen.isEmpty()) a.toast("לא נבחרו קבוצות, ולכן לא השתנה כלום") else pickDays(1, chosen)
             }
             .setNegativeButton("ביטול", null).show()
     }
 
-    private fun pickDays(mode: Int) {
+    /** Nothing is saved before the last confirmation; [groups] are those chosen for mode 1. */
+    private fun pickDays(mode: Int, groups: Set<String>? = null) {
         val days = intArrayOf(7, 30, 90, 365)
         val labels = days.map { "מה שצולם לפני יותר מ-${if (it == 365) "שנה" else "$it יום"}" }.toTypedArray()
         AlertDialog.Builder(a).setTitle("מאיזה גיל?")
             .setItems(labels) { _, i ->
                 AlertDialog.Builder(a).setTitle("להפעיל מחיקה אוטומטית?")
                     .setMessage(
-                        "אחרי כל גיבוי למחשב יימחקו מהטלפון: ${BackupConfig.DELETE_MODES[mode]}, ${labels[i]}.\n\n" +
-                            "נמחק רק מה שנבדק באותו רגע שהוא נמצא במחשב. המחיקה סופית – בלי סל מחזור – " +
+                        "אחרי כל גיבוי למחשב יימחקו מהטלפון: " +
+                            (groups?.let { "קבוצות וואטסאפ (${it.joinToString(", ")})" } ?: BackupConfig.DELETE_MODES[mode]) +
+                            ", ${labels[i]}.\n\n" +
+                            "נמחק רק מה שנקרא באותו רגע מהמחשב ונמצא זהה. מועדפים לא נמחקים. המחיקה סופית – בלי סל מחזור – " +
                             "והעותק היחיד יהיה במחשב (ובדיסק, אם מגבים גם אליו)." +
                             (if (mode != 3) "\nבצ'אטים של וואטסאפ התמונות שנמחקו יופיעו מטושטשות." else "")
                     )
                     .setPositiveButton("הפעלה") { _, _ ->
+                        if (groups != null) cfg.deleteGroups = groups
                         cfg.deleteMode = mode
                         cfg.deleteDays = days[i]
                         build()
@@ -282,6 +329,24 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                     .setNegativeButton("ביטול", null).show()
             }.show()
     }
+}
+
+/** What the automatic backup needs, and the battery setting that often stops it. */
+fun autoHelp(a: MainActivity) {
+    AlertDialog.Builder(a).setTitle("גיבוי אוטומטי")
+        .setMessage(
+            "הגיבוי האוטומטי רץ כמה פעמים ביום, רק כשהטלפון בטעינה, והמחשב דלוק (לא במצב שינה) ומחובר לאותה רשת. " +
+                "סרטון גדול מאוד יכול להתפרס על כמה פעמים; כל פעם ממשיכה מהמקום שבו הקודמת נעצרה.\n\n" +
+                "אם הוא לא רץ בכלל, כנראה הטלפון עוצר את האפליקציה כדי לחסוך בסוללה. בהגדרות האפליקציה נכנסים ל„סוללה“ " +
+                "ובוחרים „ללא הגבלה“. בטלפון סמסונג כדאי גם: הגדרות ← סוללה ← מגבלות שימוש ברקע, ולהוסיף את האפליקציה " +
+                "לרשימת האפליקציות שלא נכנסות למצב שינה אף פעם. (השמות משתנים קצת בין הדגמים.)"
+        )
+        .setPositiveButton("הגדרות האפליקציה") { _, _ ->
+            runCatching {
+                a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.packageName}")))
+            }
+        }
+        .setNegativeButton("סגירה", null).show()
 }
 
 /** How to back up through the phone's hotspot or a USB cable, and why it costs nothing from the data plan. */
@@ -306,7 +371,7 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
     override val view: View
     private val name = field("למשל: דוד", cfg.name)
     private val host = field("למשל: 192.168.1.20", cfg.host)
-    private val share = field("שם התיקייה המשותפת", cfg.share.ifEmpty { "גיבוי" })
+    private val share = field("שם התיקייה המשותפת", cfg.share.ifEmpty { Backup.DISK_FOLDER })
     private val user = field("שם המשתמש במחשב", cfg.user)
     private val pass = field(if (cfg.password != null) "שמורה (להשאיר ריק כדי לא לשנות)" else "הסיסמה של המשתמש", "").apply {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -321,7 +386,7 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             if (note != null) body.addView(a.label(note, 13f, pal.muted))
         }
         body.addView(a.label(
-            "פרטי החיבור נשמרים מוצפנים בטלפון. האפליקציה מתחברת רק למחשב שנמצא באותה רשת כמו הטלפון (WiFi, נקודה חמה או כבל USB), בחיבור מוצפן.",
+            "הסיסמה נשמרת בטלפון מוצפנת. האפליקציה מתחברת רק למחשב שנמצא באותה רשת כמו הטלפון (WiFi, נקודה חמה או כבל USB), בחיבור מוצפן.",
             14f, pal.text2
         ))
         row("שם הגיבוי שלך", name, "כל בן משפחה מקבל במחשב תיקייה משלו בשם הזה.")
@@ -399,7 +464,12 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             cfg.password = pw
             cfg.pcGuid = pc.first
             cfg.pcNet = Lan.netOf(a, pc.second) ?: ""
-            if (key != cfg.pcDest) { cfg.lastPc = 0; cfg.lastError = null }
+            if (key != cfg.pcDest) {
+                cfg.lastPc = 0
+                cfg.pcFailed = 0
+                cfg.lastError = null
+                cfg.setupAt = System.currentTimeMillis()
+            }
             cfg.pcDest = key
             AutoWork.schedule(a)
             a.toast("החיבור למחשב הצליח")

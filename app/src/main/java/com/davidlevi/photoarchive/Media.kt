@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /** Where a photo came from. The WA_* values are used only inside WhatsApp's own folders. */
@@ -77,8 +78,11 @@ object Media {
 
     fun isWhatsAppName(name: String): Boolean = waName.containsMatchIn(name)
 
+    /** A camera with a wrong clock, or digits that only look like a date: nothing was taken in the future. */
+    private fun plausible(t: Long): Boolean = t <= System.currentTimeMillis() + 86_400_000L && zoned(t).year >= 1990
+
     /** A date written in a file name (or a metadata string), or null. */
-    fun dateFromName(name: String): Long? {
+    fun dateFromName(name: String, zone: ZoneId = ZoneId.systemDefault()): Long? {
         for (m in nameDate.findAll(name)) {
             val g = m.groupValues
             val y = g[1].toInt()
@@ -90,9 +94,9 @@ object Media {
             var s = g[6].toIntOrNull() ?: 0
             if (h > 23 || mi > 59 || s > 59) { h = 12; mi = 0; s = 0 }
             val t = runCatching {
-                LocalDateTime.of(y, mo, d, h, mi, s).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                LocalDateTime.of(y, mo, d, h, mi, s).atZone(zone).toInstant().toEpochMilli()
             }.getOrNull() ?: continue
-            return t
+            if (plausible(t)) return t
         }
         return null
     }
@@ -103,13 +107,15 @@ object Media {
         val s = e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
             ?: e.getAttribute(ExifInterface.TAG_DATETIME) ?: return null
         LocalDateTime.parse(s.trim(), exifFormat).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    }.getOrNull()?.takeIf { zoned(it).year >= 1990 }
+    }.getOrNull()?.takeIf { plausible(it) }
 
     private fun videoDate(f: File): Long? {
         val r = MediaMetadataRetriever()
         return try {
             r.setDataSource(f.path)
-            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.let { dateFromName(it) }
+            // "20190312T081530.000Z": in UTC, unlike the times in file names.
+            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.trim()
+                ?.let { dateFromName(it, if (it.endsWith("Z")) ZoneOffset.UTC else ZoneId.systemDefault()) }
         } catch (e: Exception) {
             null
         } finally {
@@ -162,9 +168,17 @@ fun moveFile(src: File, dest: File): Boolean {
     }
 }
 
-/** Copies and checks, byte for byte, that the whole file arrived. Keeps the modification time. */
-fun copyVerified(src: File, dest: File): Boolean {
-    src.inputStream().use { i -> dest.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+/**
+ * Copies and checks, byte for byte, that the whole file arrived. Keeps the modification time.
+ * [sync] waits until it is on the disk itself, so it is safe to delete the original right after.
+ */
+fun copyVerified(src: File, dest: File, sync: Boolean = true): Boolean {
+    src.inputStream().use { i ->
+        dest.outputStream().use { o ->
+            i.copyTo(o, 1 shl 16)
+            if (sync) o.fd.sync()
+        }
+    }
     // Read the copy back and compare every byte: the original may be deleted next.
     if (!sameContent(src, dest)) {
         dest.delete()
@@ -206,6 +220,18 @@ fun sameContent(a: File, b: File): Boolean {
     } catch (e: Exception) {
         false
     }
+}
+
+/** [name], cut before its extension if it is too long to add anything to (a file name can have 255 bytes). */
+fun shortName(name: String, max: Int = 230): String {
+    if (name.toByteArray().size <= max) return name
+    val dot = name.lastIndexOf('.')
+    val ext = if (dot > 0 && name.length - dot <= 10) name.substring(dot) else ""
+    var base = name.removeSuffix(ext)
+    while (base.length > 1 && (base + ext).toByteArray().size > max) {
+        base = base.dropLast(if (base.last().isLowSurrogate()) 2 else 1)
+    }
+    return base + ext
 }
 
 /** [name] in [dir], or "name(1).ext", "name(2).ext"… if taken. */
@@ -292,9 +318,20 @@ fun loadRecord(f: File, parse: (String) -> Unit) {
     }
 }
 
-/** Writes a record file whole or not at all: to a temporary file first, then renamed over the old one. */
+/**
+ * Writes a record file whole or not at all: to a temporary file first, which must be on the disk itself
+ * before it is renamed over the old one (or a phone that turns off right then could leave an empty file).
+ */
 fun writeRecord(f: File, text: String) {
     val tmp = File(f.parentFile, ".${f.name}.tmp")
-    tmp.writeText(text)
+    try {
+        tmp.outputStream().use { o ->
+            o.write(text.toByteArray())
+            o.fd.sync()
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
+    }
     if (!tmp.renameTo(f)) tmp.delete() // the old file stays as it was
 }

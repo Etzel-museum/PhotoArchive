@@ -28,11 +28,16 @@ class JobService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_JOB) {
             cancel?.set(true)
-            text = "עוצר אחרי הקובץ הנוכחי…"
-            notifyNow(this)
+            if (running) {
+                text = "עוצר…"
+                notifyNow(this)
+            } else {
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         startForeground(ID, build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        started = true
         if (wake == null) {
             wake = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhotoArchive:job")
@@ -46,12 +51,13 @@ class JobService : Service() {
                     .apply { setReferenceCounted(false); acquire() }
             }.getOrNull()
         }
-        // The job ended before the service got going.
-        if (!running) stopSelf()
+        // The job ended before the service got going ([stop] leaves it to be closed here).
+        if (!running) stopSelf(startId)
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        started = false
         runCatching { wake?.release() }
         runCatching { wifi?.release() }
         super.onDestroy()
@@ -60,13 +66,18 @@ class JobService : Service() {
     companion object {
         private const val CHANNEL = "jobs"
         private const val CHANNEL_DONE = "jobs-done"
+        private const val CHANNEL_LATE = "backup-late"
         private const val ID = 1
         private const val ID_DONE = 2
+        private const val ID_LATE = 3
         private const val ACTION_STOP_JOB = "stop"
-        /** Android limits this kind of background work to 6 hours a day anyway. */
-        private const val MAX_MS = 6 * 3_600_000L
+        /** Longest time a job keeps the phone awake, so a job that hangs can't drain the battery forever. */
+        private const val MAX_MS = 12 * 3_600_000L
 
+        /** A job is going on. */
         @Volatile private var running = false
+        /** The service showed its notification. Before that it must not be stopped: Android closes the app for it. */
+        @Volatile private var started = false
         @Volatile private var title = ""
         @Volatile private var text = "מתחיל…"
         @Volatile private var done = 0
@@ -78,6 +89,26 @@ class JobService : Service() {
             val nm = ctx.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "פעולות ארוכות (גיבוי, העברה)", NotificationManager.IMPORTANCE_LOW))
             nm.createNotificationChannel(NotificationChannel(CHANNEL_DONE, "סיום פעולה ארוכה", NotificationManager.IMPORTANCE_DEFAULT))
+            nm.createNotificationChannel(NotificationChannel(CHANNEL_LATE, "תזכורת כשאין גיבוי הרבה זמן", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+
+        /** A reminder that opens the app. False if notifications are turned off for it. */
+        fun remind(ctx: Context, title: String, text: String): Boolean {
+            channels(ctx)
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            if (!nm.areNotificationsEnabled()) return false
+            nm.notify(
+                ID_LATE,
+                Notification.Builder(ctx, CHANNEL_LATE)
+                    .setSmallIcon(R.drawable.ic_photos)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(Notification.BigTextStyle().bigText(text))
+                    .setAutoCancel(true)
+                    .setContentIntent(openApp(ctx))
+                    .build()
+            )
+            return true
         }
 
         private fun openApp(ctx: Context): PendingIntent = PendingIntent.getActivity(
@@ -117,6 +148,7 @@ class JobService : Service() {
             done = 0
             total = 0
             cancel = stop
+            started = false
             running = true
             runCatching {
                 channels(ctx)
@@ -132,19 +164,24 @@ class JobService : Service() {
             if (System.currentTimeMillis() - lastShown >= 1000) notifyNow(ctx)
         }
 
-        /** The job ended. If the app isn't on the screen, a notification says so. */
-        fun stop(ctx: Context, appVisible: Boolean) {
+        /**
+         * The job ended. If the app isn't on the screen, a notification says so: with the [error] if it failed,
+         * and an invitation to open the summary if the screen that holds it is still there ([hasSummary]).
+         */
+        fun stop(ctx: Context, appVisible: Boolean, error: String?, hasSummary: Boolean) {
             if (!running) return
             running = false
             cancel = null
-            runCatching { ctx.stopService(Intent(ctx, JobService::class.java)) }
+            if (started) runCatching { ctx.stopService(Intent(ctx, JobService::class.java)) }
+            // The service may also have been refused; then only the notification is there.
+            else runCatching { ctx.getSystemService(NotificationManager::class.java).cancel(ID) }
             if (!appVisible) runCatching {
                 ctx.getSystemService(NotificationManager::class.java).notify(
                     ID_DONE,
                     Notification.Builder(ctx, CHANNEL_DONE)
                         .setSmallIcon(R.drawable.ic_photos)
-                        .setContentTitle("$title – הסתיים")
-                        .setContentText("לחיצה פותחת את הסיכום")
+                        .setContentTitle(if (error == null) "$title – הסתיים" else "$title – לא הושלם")
+                        .setContentText(error ?: if (hasSummary) "לחיצה פותחת את הסיכום" else "לחיצה פותחת את האפליקציה")
                         .setAutoCancel(true)
                         .setContentIntent(openApp(ctx))
                         .build()

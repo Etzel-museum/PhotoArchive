@@ -163,7 +163,11 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
     /** Per export: which parts are in, which are missing, and – when all are in – how to delete from Google. */
     private fun progressCard() {
         val g = gen
-        a.async({ Takeout.stateOf(a.archive).exports.toList().sortedByDescending { it.first } }) { exports ->
+        a.async({
+            val all = Takeout.stateOf(a.archive).exports.toList().sortedByDescending { it.first }
+            // Deleting from Google is only offered once everything that came from there is also outside the phone.
+            all to if (all.any { it.second.complete }) Backup.waitingFromGoogle(a.archive, BackupConfig(a)) else 0
+        }) { (exports, waiting) ->
             if (g != gen) return@async
             if (exports.isNotEmpty()) a.getSharedPreferences("prefs", 0).edit().putBoolean("takeoutUsed", true).apply()
             for ((id, e) in exports) {
@@ -183,9 +187,32 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
                 c.addView(a.button(if (e.total == 0) "הזנת מספר הקבצים" else "שינוי מספר הקבצים", pal) {
                     askTotal(id, e)
                 }, buttonLp())
-                if (e.complete) deleteCard()
+                if (e.unknown.isNotEmpty()) unknownNote(c, id, e)
+                else if (e.complete) deleteCard(waiting)
             }
         }
+    }
+
+    /** Files of the export that aren't in the archive: nothing may be deleted from Google before they are kept elsewhere. */
+    private fun unknownNote(c: LinearLayout, id: String, e: Takeout.Export) {
+        c.addView(text(
+            "⚠ ${fmtCount(e.unknown.values.sum())} קבצים מהייצוא הזה לא נכנסו לארכיון, כי הם לא תמונה או סרטון שהאפליקציה מכירה " +
+                "(חלקים: ${e.unknown.keys.joinToString(", ")}). קובצי ה-zip האלה נשארו בתיקיית ההורדות. " +
+                "לפני שמוחקים משהו מגוגל, צריך להעתיק אותם למחשב או לדיסק.",
+            pal.warn
+        ))
+        c.addView(a.button("כבר שמרתי אותם במקום אחר", pal) {
+            AlertDialog.Builder(a).setTitle("הקבצים שמורים?")
+                .setMessage("להמשיך רק אם קובצי ה-zip של החלקים ${e.unknown.keys.joinToString(", ")} כבר נמצאים במחשב או בדיסק.")
+                .setPositiveButton("כן, הם שמורים") { _, _ ->
+                    a.async({
+                        val st = Takeout.stateOf(a.archive)
+                        st.export(id).unknown.clear()
+                        st.save()
+                    }) { build() }
+                }
+                .setNegativeButton("ביטול", null).show()
+        }, buttonLp())
     }
 
     private fun askTotal(id: String, e: Takeout.Export) {
@@ -209,11 +236,31 @@ class TakeoutScreen(a: MainActivity) : Screen(a) {
             .show()
     }
 
-    private fun deleteCard() {
+    /** The "show it anyway" of [deleteCard] was tapped. */
+    private var deleteAnyway = false
+
+    /** [waiting]: how many photos that came from Google are in no backup yet. */
+    private fun deleteCard(waiting: Int) {
         val c = card("6. מחיקה מ-Google Photos")
+        if (waiting > 0) {
+            c.addView(text(
+                "עוד לא כדאי למחוק. כל החלקים בארכיון, אבל ${fmtCount(waiting)} מהתמונות והסרטונים שהגיעו מגוגל עוד לא נמצאים " +
+                    "בגיבוי במחשב או בדיסק. אם מוחקים עכשיו, הטלפון יהיה המקום היחיד שבו הם נמצאים.",
+                pal.warn
+            ))
+            c.addView(a.button("למסך הגיבוי", pal, pal.accentFill) { a.push(BackupScreen(a)) }, buttonLp())
+            if (!deleteAnyway) {
+                c.addView(a.label("להציג בכל זאת איך מוחקים", 14f, pal.accent, bold = true).apply {
+                    setPadding(0, a.dpi(12), 0, 0)
+                    setOnClickListener { deleteAnyway = true; build() }
+                })
+                return
+            }
+        }
         c.addView(text(
-            "כל החלקים בארכיון, ואפשר לפנות את המקום בחשבון. לפני כן:\n" +
-                "• מומלץ מאוד לשמור עותק של התיקייה ${Archive.FOLDER} גם בדיסק חיצוני או במחשב – אחרי המחיקה הטלפון הוא המקום היחיד שבו התמונות נמצאות.\n" +
+            (if (waiting > 0) "לפני המחיקה:\n"
+            else "✓ כל החלקים בארכיון, וכל מה שהגיע מגוגל נמצא גם בגיבוי. אפשר לפנות את המקום בחשבון. לפני כן:\n" +
+                "• כדאי להריץ במסך הגיבוי „בדיקה שהכול באמת נמצא במחשב“, בדיקה מלאה.\n") +
                 "• באפליקציית Google Photos: כיבוי „גיבוי“, כדי שלא יעלו שוב."
         ))
         c.addView(text(

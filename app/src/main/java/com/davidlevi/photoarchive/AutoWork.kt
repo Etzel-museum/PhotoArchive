@@ -25,10 +25,11 @@ class AutoWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         // Something else heavy is running in the app right now: try again later.
         if (!Jobs.current.compareAndSet(null, "פעולה אוטומטית")) return Result.retry()
         try {
-            AutoWork.runOnce(ctx) { isStopped }
+            runCatching { AutoWork.runOnce(ctx) { isStopped } }
         } finally {
             Jobs.current.set(null)
         }
+        runCatching { AutoWork.remindIfLate(ctx) }
         return Result.success()
     }
 }
@@ -43,7 +44,8 @@ object AutoWork {
         val cfg = BackupConfig(ctx)
         val pc = cfg.pcReady && cfg.auto
         val wm = WorkManager.getInstance(ctx)
-        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0 && !cfg.waChatAuto) {
+        // Also runs just for the reminder, when there is a backup that can get late.
+        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0 && !cfg.waChatAuto && !cfg.backupSet) {
             wm.cancelUniqueWork(NAME)
             return
         }
@@ -57,9 +59,28 @@ object AutoWork {
         wm.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 
+    /** A notification when no backup was completed for over two weeks, again every few days until one is. */
+    fun remindIfLate(ctx: Context) {
+        val cfg = BackupConfig(ctx)
+        if (!cfg.backupSet || !cfg.backupLate) return
+        val now = System.currentTimeMillis()
+        if (cfg.setupAt == 0L) cfg.setupAt = now
+        val last = maxOf(cfg.lastPc, cfg.lastDisk)
+        // A PC that was only just set up gets the same two weeks.
+        if (last == 0L && now - cfg.setupAt < 15 * 86_400_000L) return
+        if (now - cfg.lateNotice < 3 * 86_400_000L) return
+        val shown = JobService.remind(
+            ctx, "הרבה זמן לא הושלם גיבוי",
+            (if (last == 0L) "עוד לא הושלם אף גיבוי של התמונות." else "הגיבוי האחרון שהושלם: ${fmtDate(last)}.") +
+                " כדאי לפתוח את האפליקציה כשהמחשב דלוק, וללחוץ על „גיבוי עכשיו“."
+        )
+        if (shown) cfg.lateNotice = now
+    }
+
     fun runOnce(ctx: Context, stopped: () -> Boolean) {
         val archive = Archive.get(ctx)
         val cfg = BackupConfig(ctx)
+        cfg.lastAuto = System.currentTimeMillis()
         val deadline = System.currentTimeMillis() + BUDGET_MS
         val gone = ArrayList<String>()
         archive.ensure()
@@ -105,15 +126,12 @@ object AutoWork {
                     val key = Backup.destKey(archive, t, cfg.name, owner, "pc")
                     cfg.pcDest = key
                     val r = Backup.run(archive, cfg, t, key, { _, _ -> }, stopped, deadline)
-                    if (r.left == 0 && r.failed == 0) {
-                        cfg.lastPc = System.currentTimeMillis()
-                        cfg.lastError = null
-                        Backup.autoDelete(archive, cfg, t, key, r)
+                    if (r.left == 0) {
+                        Backup.record(cfg, r, disk = false)
+                        Backup.autoDelete(archive, cfg, t, key, r) { stopped() || System.currentTimeMillis() > deadline }
                         gone += r.deletedPaths
-                    } else if (r.stopReason != null) {
-                        cfg.lastError = r.stopReason
-                    } else if (r.failed > 0) {
-                        cfg.lastError = "${fmtCount(r.failed)} קבצים לא הועתקו"
+                    } else {
+                        cfg.lastError = r.stopReason // null: only the time ran out, and the next run goes on
                     }
                 }
             } catch (e: Exception) {

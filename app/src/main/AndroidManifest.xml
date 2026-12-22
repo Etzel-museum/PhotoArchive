@@ -43,9 +43,11 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <!-- Never recreated by a setting that changes while it is open: that would close a running job's window
+             (light/dark is handled in MainActivity). -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode|locale|layoutDirection|keyboard|keyboardHidden|navigation|touchscreen|colorMode"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

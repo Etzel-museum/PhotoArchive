@@ -51,6 +51,8 @@ object Kind {
 class ContentIndex(private val file: File) {
     private val map = HashMap<String, LongArray>() // path -> [kinds, size]
     private var dirty = 0
+    /** False if the archive couldn't be reached when this was read: such an empty index is never saved. */
+    private val readable = file.parentFile?.isDirectory == true
 
     /** Bumped on every save, so screens know to re-read. */
     @Volatile var version = 0
@@ -83,7 +85,7 @@ class ContentIndex(private val file: File) {
     fun save() {
         dirty = 0
         version++
-        runCatching {
+        if (readable) runCatching {
             val o = JSONObject()
             for ((k, e) in map) o.put(k, JSONArray().put(e[0]).put(e[1]))
             writeRecord(file, o.toString())
@@ -104,8 +106,13 @@ class Analyzer : Closeable {
     )
     private val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    /** Kinds for one photo/video (a video by its opening frame); 0 if nothing was recognised, -1 if the file can't be read. */
-    fun kinds(m: MediaItem): Int {
+    /**
+     * Kinds for one photo/video (a video by its opening frame); 0 if nothing was recognised, -1 if the file
+     * can't be read, [FAILED] if the recognition itself failed on it.
+     */
+    fun kinds(m: MediaItem): Int = try { look(m) } catch (e: Throwable) { FAILED } // also out of memory
+
+    private fun look(m: MediaItem): Int {
         val bmp: Bitmap = runCatching {
             val s = Size(SIZE, SIZE)
             if (m.video) ThumbnailUtils.createVideoThumbnail(m.file, s, null)
@@ -143,19 +150,20 @@ class Analyzer : Closeable {
         text.close()
     }
 
-    private companion object {
-        const val SIZE = 640
-        val PEOPLE_LABELS = setOf("selfie", "baby", "bride", "groom")
-        val ANIMAL_LABELS = setOf(
+    companion object {
+        const val FAILED = -2
+        private const val SIZE = 640
+        private val PEOPLE_LABELS = setOf("selfie", "baby", "bride", "groom")
+        private val ANIMAL_LABELS = setOf(
             "dog", "cat", "bird", "pet", "horse", "fish", "insect", "butterfly", "duck", "cattle", "sheep",
             "goat", "rabbit", "turtle", "reptile", "lizard", "monkey", "bear", "zoo", "aquarium", "animal"
         )
-        val NATURE_LABELS = setOf(
+        private val NATURE_LABELS = setOf(
             "sky", "mountain", "beach", "lake", "sunset", "snow", "cloud", "sea", "river", "waterfall", "forest",
             "flower", "plant", "tree", "garden", "desert", "field", "rainbow", "sand", "waves", "park", "cliff",
             "canyon", "rock", "moon", "lighthouse", "surfing", "leaf", "grass"
         )
-        val FOOD_LABELS = setOf(
+        private val FOOD_LABELS = setOf(
             "food", "cake", "cookie", "pizza", "bread", "fruit", "vegetable", "dessert", "pasta", "bento", "sushi",
             "sandwich", "hot dog", "hamburger", "cuisine", "juice", "wine", "coffee", "meal", "salad", "cheese",
             "ice cream", "soup", "candy", "chocolate", "egg", "meat", "dish", "breakfast", "lunch", "dinner"

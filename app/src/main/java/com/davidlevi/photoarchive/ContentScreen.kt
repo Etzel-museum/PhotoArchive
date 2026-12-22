@@ -67,28 +67,49 @@ class ContentScreen(a: MainActivity) : Screen(a) {
         a.async({
             val c = a.archive.content
             var done = 0
-            Analyzer().use { an ->
-                for (m in list) {
-                    if (stop.get() || a.isDestroyed) break
-                    an.kinds(m).let { k -> if (k >= 0) c.put(m, k) } // unreadable (or moved meanwhile): try again next time
-                    done++
-                    if (done % 10 == 0 || done == list.size) {
-                        val d = done
-                        a.post {
-                            bar.progress = d
-                            status.text = "ממיין… ${fmtCount(d)} מתוך ${fmtCount(list.size)}"
+            var broken = false
+            // Images the recognition failed on, since the last one it worked on.
+            val failed = ArrayList<MediaItem>()
+            try {
+                Analyzer().use { an ->
+                    for (m in list) {
+                        if (stop.get() || a.isDestroyed) break
+                        val k = an.kinds(m)
+                        if (k >= 0) {
+                            c.put(m, k)
+                            // It works, so those images are the problem: "nothing recognised", not tried again forever.
+                            for (f in failed) c.put(f, 0)
+                            failed.clear()
+                        } else if (k == Analyzer.FAILED) {
+                            failed += m
+                            if (failed.size >= 10) { broken = true; break }
+                        } // else unreadable (or moved meanwhile): tried again next time
+                        done++
+                        if (done % 10 == 0 || done == list.size) {
+                            val d = done
+                            a.post {
+                                bar.progress = d
+                                status.text = "ממיין… ${fmtCount(d)} מתוך ${fmtCount(list.size)}"
+                            }
                         }
                     }
                 }
+            } catch (e: Throwable) {
+                broken = true
+            } finally {
+                c.save()
             }
-            c.save()
-            done
-        }) { done ->
+            done to broken
+        }) { (done, broken) ->
             running = false
             a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             bar.visibility = View.GONE
             btn.text = "המשך"
-            if (done >= list.size) {
+            if (broken) {
+                status.text = "הזיהוי הפסיק לעבוד אחרי ${fmtCount(done)} מתוך ${fmtCount(list.size)}. מה שמוין נשמר. " +
+                    "כדאי לסגור את האפליקציה, לפתוח אותה שוב ולהמשיך."
+                todo = list.drop(done)
+            } else if (done >= list.size) {
                 a.toast("המיון הסתיים")
                 btn.visibility = View.GONE
                 status.text = "כל התמונות והסרטונים מוינו. אפשר לסנן לפיהם ב„התמונות שלי“."

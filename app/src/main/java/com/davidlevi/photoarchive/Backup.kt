@@ -6,6 +6,8 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+private const val DAY = 86_400_000L
+
 /** Backup settings, kept in the app's private storage (the password only encrypted, see [Secret]). */
 class BackupConfig(ctx: Context) {
     private val p = ctx.getSharedPreferences("backup", Context.MODE_PRIVATE)
@@ -33,7 +35,15 @@ class BackupConfig(ctx: Context) {
         set(v) { p.edit().putString("pass", v?.let { Secret.encrypt(it) }).apply() }
 
     /** No backup was ever completed, or the last one is over two weeks old. */
-    val backupLate: Boolean get() = maxOf(lastPc, lastDisk) < System.currentTimeMillis() - 15 * 86_400_000L
+    val backupLate: Boolean get() = maxOf(lastPc, lastDisk) < System.currentTimeMillis() - 15 * DAY
+
+    /** Files the last finished backup couldn't copy; 0 if another recent backup (PC or disk) has everything. */
+    val notCopied: Int
+        get() {
+            val full = maxOf(if (pcFailed == 0) lastPc else 0, if (diskFailed == 0) lastDisk else 0)
+            if (full >= System.currentTimeMillis() - 15 * DAY) return 0
+            return if (lastPc >= lastDisk) pcFailed else diskFailed
+        }
 
     val pcReady: Boolean get() = name.isNotEmpty() && host.isNotEmpty() && share.isNotEmpty() && user.isNotEmpty()
 
@@ -55,11 +65,19 @@ class BackupConfig(ctx: Context) {
     var includeWa: Boolean
         get() = p.getBoolean("includeWa", true)
         set(v) { p.edit().putBoolean("includeWa", v).apply() }
+    /** Also back up the photos still in the phone's normal gallery, before they are collected into the archive. */
+    var includeGallery: Boolean
+        get() = p.getBoolean("includeGallery", true)
+        set(v) { p.edit().putBoolean("includeGallery", v).apply() }
 
     /** The log key of the PC folder last connected to ([Backup.destKey]); "" until the first connection. */
     var pcDest: String
         get() = p.getString("pcDest", "") ?: ""
         set(v) { p.edit().putString("pcDest", v).apply() }
+    /** The same for the disk last backed up to. */
+    var diskDest: String
+        get() = p.getString("diskDest", "") ?: ""
+        set(v) { p.edit().putString("diskDest", v).apply() }
 
     var lastPc: Long
         get() = p.getLong("lastPc", 0)
@@ -67,6 +85,26 @@ class BackupConfig(ctx: Context) {
     var lastDisk: Long
         get() = p.getLong("lastDisk", 0)
         set(v) { p.edit().putLong("lastDisk", v).apply() }
+    /** How many files that last backup could not copy (a file that can't be read, over 4 GB on a FAT32 disk…). */
+    var pcFailed: Int
+        get() = p.getInt("pcFailed", 0)
+        set(v) { p.edit().putInt("pcFailed", v).apply() }
+    var diskFailed: Int
+        get() = p.getInt("diskFailed", 0)
+        set(v) { p.edit().putInt("diskFailed", v).apply() }
+    /** When the PC was set up, and when the last "no backup for a while" notification was shown. */
+    var setupAt: Long
+        get() = p.getLong("setupAt", 0)
+        set(v) { p.edit().putLong("setupAt", v).apply() }
+    var lateNotice: Long
+        get() = p.getLong("lateNotice", 0)
+        set(v) { p.edit().putLong("lateNotice", v).apply() }
+    /** When the automatic run last ran, to notice a phone that keeps it from running. */
+    var lastAuto: Long
+        get() = p.getLong("lastAuto", 0)
+        set(v) { p.edit().putLong("lastAuto", v).apply() }
+    /** A backup outside the phone is in use (a PC was set up, or a disk was backed up to). */
+    val backupSet: Boolean get() = pcReady || lastDisk > 0
     var lastError: String?
         get() = p.getString("lastError", null)
         set(v) { p.edit().putString("lastError", v).apply() }
@@ -104,8 +142,18 @@ class BackupConfig(ctx: Context) {
         get() = p.getInt("deleteDays", 30)
         set(v) { p.edit().putInt("deleteDays", v).apply() }
 
+    /** Where the copy of each big file into the backup folder [dest] stopped (see [Partials]). */
+    fun partials(dest: String): Partials = object : Partials {
+        private fun key(path: String) = "part|$dest|$path"
+        override fun get(path: String): String? = p.getString(key(path), null)
+        override fun set(path: String, state: String?) {
+            if (state == null && !p.contains(key(path))) return
+            p.edit().putString(key(path), state).apply() // null removes it
+        }
+    }
+
     companion object {
-        val DELETE_MODES = arrayOf("כבוי", "קבוצות וואטסאפ שבוחרים", "כל התמונות והסרטונים של וואטסאפ", "הכול (גם הארכיון)")
+        val DELETE_MODES = arrayOf("כבוי", "קבוצות וואטסאפ שבוחרים", "כל התמונות והסרטונים של וואטסאפ", "הכול (גם הארכיון), חוץ ממועדפים")
 
         /** Folder names can't hold \ / : * ? " < > |. */
         fun cleanName(s: String) = s.replace(Regex("[\\\\/:*?\"<>|]"), "").trim().trimEnd('.')
@@ -120,6 +168,8 @@ class BackupConfig(ctx: Context) {
 class BackupLog(private val file: File) {
     private val map = HashMap<String, Pair<Long, String>>()
     private var dirty = 0
+    /** False if the archive couldn't be reached when this was read: such an empty log is never saved. */
+    private val readable = file.parentFile?.isDirectory == true
 
     init {
         loadRecord(file) { text ->
@@ -144,12 +194,25 @@ class BackupLog(private val file: File) {
     @Synchronized
     fun forget(f: File) { if (map.remove(f.path) != null) dirty++ }
 
+    /** The phone file [from] is now [to]: what was backed up stays marked, and isn't copied again. */
+    @Synchronized
+    fun move(from: File, to: File, size: Long) {
+        val e = map.remove(from.path) ?: return
+        if (e.first == size) map[to.path] = e
+        if (++dirty >= 50) save()
+    }
+
     /** Every entry: phone path, size, path in the backup. */
     @Synchronized
     fun entries(): List<Triple<String, Long, String>> = map.map { (k, v) -> Triple(k, v.first, v.second) }
 
+    /** [save], if something changed since the last one. */
+    @Synchronized
+    fun flush() { if (dirty > 0) save() }
+
     @Synchronized
     fun save() {
+        if (!readable) return
         dirty = 0
         runCatching {
             val o = JSONObject()
@@ -172,9 +235,16 @@ object Backup {
     private val logs = HashMap<String, BackupLog>()
 
     fun log(archive: Archive, kind: String): BackupLog = synchronized(logs) {
-        val f = File(archive.root, ".backup-$kind.json")
-        logs.getOrPut(f.path) { BackupLog(f) }
+        val root = archive.root
+        val f = File(root, ".backup-$kind.json")
+        // While the archive can't be reached (a memory card that is out), an empty log must not be remembered.
+        logs[f.path] ?: if (root.isDirectory) BackupLog(f).also { logs[f.path] = it } else BackupLog(f)
     }
+
+    /** The logs of every PC folder and disk this phone was backed up to. */
+    fun destLogs(archive: Archive): List<BackupLog> =
+        (archive.root.list() ?: emptyArray<String>()).filter { it.startsWith(".backup-dest-") && it.endsWith(".json") }
+            .map { log(archive, it.removePrefix(".backup-").removeSuffix(".json")) }
 
     /**
      * Which backup folder this is, as the key of its log. The id lives in the folder itself
@@ -199,72 +269,145 @@ object Backup {
         return key
     }
 
-    /**
-     * Checks that every file the log says is in the backup is really there, with the same size;
-     * forgets the ones that aren't (deleted on the PC, say), so the next backup copies them again.
-     * Returns how many were missing.
-     */
-    fun verify(
-        archive: Archive, key: String, t: BackupTarget,
-        progress: (done: Int, total: Int) -> Unit, cancelled: () -> Boolean
-    ): Int {
-        val log = log(archive, key)
-        val all = log.entries()
+    /** What [verify] found. [damaged]: there, but not the same as the phone's file. */
+    class Check {
         var missing = 0
-        for ((i, e) in all.withIndex()) {
-            if (cancelled()) break
-            if (i % 20 == 0) progress(i, all.size)
-            val (path, size, remote) = e
-            if (t.size(remote) != size) {
-                log.forget(File(path))
-                missing++
-            }
-        }
-        progress(all.size, all.size)
-        log.save()
-        return missing
+        /** Not in the backup, and not on the phone any more either. */
+        var lost = 0
+        var damaged = 0
+        /** Compared byte for byte (the phone still has them). */
+        var compared = 0
     }
 
-    class Item(val file: File, val size: Long, val time: Long, val remote: String, val media: MediaItem?)
+    /**
+     * Checks that every file the log says is in the backup is really there, with the same size – and with
+     * [deep], for files the phone still has, that every byte is the same. Forgets the ones that aren't
+     * (deleted on the PC, say), so the next backup copies them again.
+     */
+    fun verify(
+        archive: Archive, key: String, t: BackupTarget, deep: Boolean,
+        progress: (done: Int, total: Int) -> Unit, cancelled: () -> Boolean
+    ): Check {
+        val log = log(archive, key)
+        val all = log.entries()
+        val r = Check()
+        try {
+            for ((i, e) in all.withIndex()) {
+                if (cancelled()) break
+                if (deep || i % 20 == 0) progress(i, all.size)
+                val (path, size, remote) = e
+                val f = File(path)
+                if (t.size(remote) != size) {
+                    log.forget(f)
+                    if (f.exists()) r.missing++ else r.lost++
+                } else if (deep && f.length() == size) {
+                    val same = try {
+                        t.same(f, remote, cancelled)
+                    } catch (x: Stopped) {
+                        throw x
+                    } catch (x: Exception) {
+                        if (!t.alive()) error("החיבור ל${t.label} נותק באמצע הבדיקה.")
+                        false
+                    }
+                    r.compared++
+                    if (!same) {
+                        log.forget(f)
+                        r.damaged++
+                    }
+                }
+            }
+            progress(all.size, all.size)
+        } catch (e: Stopped) {
+            // Stopped in the middle of a big file.
+        } finally {
+            log.save()
+        }
+        return r
+    }
+
+    /** One file to back up. Its date and place in the backup are worked out only when it is really copied. */
+    class Item(
+        val file: File,
+        val size: Long,
+        val media: MediaItem?,
+        /** Copied before everything else. */
+        val first: Boolean = false,
+        place: () -> Pair<Long, String>
+    ) {
+        private val p by lazy(place)
+        val time: Long get() = p.first
+        /** Its path in the backup, under this phone's folder. */
+        val remote: String get() = p.second
+    }
 
     /** For a WhatsApp file that was copied into the archive: that copy, if it is still there. */
     fun archiveCopy(archive: Archive, f: File, size: Long): File? =
         WhatsApp.copyLog(archive).remote(f, size)?.let { File(archive.root, it) }?.takeIf { it.isFile }
 
+    /** A file's place in a backup, and the phone's file it is a copy of. */
+    class InBackup(val remote: String, val local: File)
+
     /**
-     * Where [f] is in the [kind] backup and the size it has there – the file itself, or for a WhatsApp
-     * file its archive copy (which is what gets backed up); null if not backed up.
+     * Where [f] is in the [kind] backup – the file itself, or for a WhatsApp file its archive copy
+     * (which is what gets backed up); null if not backed up.
      */
-    fun backedUp(archive: Archive, kind: String, f: File, size: Long): Pair<String, Long>? {
+    fun backedUp(archive: Archive, kind: String, f: File, size: Long): InBackup? {
         val log = log(archive, kind)
-        log.remote(f, size)?.let { return it to size }
+        log.remote(f, size)?.let { return InBackup(it, f) }
         val copy = archiveCopy(archive, f, size) ?: return null
-        val cs = copy.length()
-        return log.remote(copy, cs)?.let { it to cs }
+        return log.remote(copy, copy.length())?.let { InBackup(it, copy) }
     }
 
     /**
-     * Everything to back up: the archive, WhatsApp's photos/videos, the chat-backup copies.
-     * A WhatsApp file that has its copy in the archive is backed up only once, as that copy;
-     * [withCopied] lists it too (for deleting from the phone).
+     * Everything to back up: the chat-backup copies, photos still in the phone's gallery, the archive,
+     * WhatsApp's photos/videos. A gallery photo goes where its archived copy will be, so collecting it
+     * later copies nothing again. A WhatsApp file that has its copy in the archive is backed up only once, as that copy;
+     * [withCopied] lists it too (for deleting from the phone). [fresh] = false is faster, for showing a number only.
      */
-    fun items(archive: Archive, cfg: BackupConfig, withCopied: Boolean = false): List<Item> {
+    fun items(archive: Archive, cfg: BackupConfig, withCopied: Boolean = false, fresh: Boolean = true): List<Item> {
         val out = ArrayList<Item>()
+        archive.ensure()
+        // A memory card that is out would look like an archive with nothing left to back up.
+        if (!archive.root.isDirectory) error("אין גישה לתיקיית הארכיון. אם היא בכרטיס זיכרון – האם הוא בטלפון?")
         // First, so a long photo backup never keeps the chats waiting. ".tmp" is a copy that never finished.
         archive.waBackupDir.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile }.forEach { f ->
-            out += Item(f, f.length(), f.lastModified(), "$CHATS/" + f.path.removePrefix(archive.waBackupDir.path + "/"), null)
+            out += Item(f, f.length(), null, first = true) {
+                f.lastModified() to "$CHATS/" + f.path.removePrefix(archive.waBackupDir.path + "/")
+            }
         }
-        for (m in archive.items(fresh = true)) out += Item(m.file, m.size, m.time, "ארכיון/" + archive.rel(m.file), m)
+        if (cfg.includeGallery) for (f in Scanner.galleryFiles(cfg.collectFolders)) {
+            out += Item(f, f.length(), null) {
+                val t = Media.takenTime(f)
+                t to "ארכיון/" + archive.rel(File(archive.dirFor(t), f.name))
+            }
+        }
+        for (m in archive.items(fresh)) out += Item(m.file, m.size, m) { m.time to "ארכיון/" + archive.rel(m.file) }
         if (cfg.includeWa || withCopied) for (w in WhatsApp.installs()) {
             val media = File(w.root, "Media")
-            for (m in WhatsApp.mediaItems(w, archive, fresh = true)) {
+            for (m in WhatsApp.mediaItems(w, archive, fresh = fresh)) {
                 val copied = archiveCopy(archive, m.file, m.size) != null
                 if (if (copied) withCopied else cfg.includeWa) {
-                    out += Item(m.file, m.size, m.time, "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/"), m)
+                    out += Item(m.file, m.size, m) { m.time to "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/") }
                 }
             }
         }
         return out
+    }
+
+    /** The logs of the PC folder and the disk in use now. */
+    private fun currentLogs(archive: Archive, cfg: BackupConfig): List<BackupLog> =
+        listOf(cfg.pcDest, cfg.diskDest).filter { it.isNotEmpty() }.map { log(archive, it) }
+
+    /** How many files are in no backup yet, neither on the PC nor on the disk. For showing only. */
+    fun waiting(archive: Archive, cfg: BackupConfig): Int {
+        val logs = currentLogs(archive, cfg)
+        return items(archive, cfg, fresh = false).count { i -> logs.none { it.remote(i.file, i.size) != null } }
+    }
+
+    /** The same, only for what was imported from Google Photos (read from the disk: deleting from Google depends on it). */
+    fun waitingFromGoogle(archive: Archive, cfg: BackupConfig): Int {
+        val logs = currentLogs(archive, cfg)
+        return archive.items(fresh = true).count { m -> m.fromGoogle && logs.none { it.remote(m.file, m.size) != null } }
     }
 
     enum class Owner { OK, NEW, OTHER_PHONE }
@@ -273,7 +416,7 @@ object Backup {
     fun checkOwner(t: BackupTarget, name: String, cfg: BackupConfig, takeOver: Boolean = false): Owner {
         val path = "$name/.owner"
         val id = t.readText(path)?.trim()
-        return when {
+        val owner = when {
             id == cfg.phoneId -> Owner.OK
             id != null && !takeOver -> Owner.OTHER_PHONE
             else -> {
@@ -282,12 +425,16 @@ object Backup {
                 if (id == null) Owner.NEW else Owner.OK
             }
         }
+        t.probe = path
+        return owner
     }
 
     class Result {
         var copied = 0
         var bytes = 0L
         var failed = 0
+        /** The first few of them, to tell which. */
+        val failedNames = ArrayList<String>()
         /** Files of 4 GB and up that the disk refused (FAT32 disks can't hold them). */
         var tooBig = 0
         /** Why the copying stopped early (connection lost, target full…), or null. */
@@ -296,11 +443,32 @@ object Backup {
         var deleted = 0
         var freed = 0L
         val deletedPaths = ArrayList<String>()
+
+        /** "3 קבצים לא הועתקו (a.jpg, b.mp4…)" */
+        fun failedText(): String = "${fmtCount(failed)} קבצים לא הועתקו (${failedNames.joinToString(", ")}${if (failed > failedNames.size) "…" else ""})"
     }
+
+    /** Remembers a run that went over everything. Files that couldn't be copied are counted, not hidden. */
+    fun record(cfg: BackupConfig, r: Result, disk: Boolean) {
+        if (r.left > 0) return
+        val now = System.currentTimeMillis()
+        if (disk) {
+            cfg.lastDisk = now
+            cfg.diskFailed = r.failed + r.tooBig
+        } else {
+            cfg.lastPc = now
+            cfg.pcFailed = r.failed
+            cfg.lastError = if (r.failed > 0) r.failedText() else null
+        }
+    }
+
+    /** Files bigger than this wait until the others are copied. */
+    private const val BIG = 200L shl 20
 
     /**
      * Copies everything not yet in the backup. Each file is read back and compared before it counts
-     * as backed up. Stops at [deadline] or when [cancelled]; what was done is kept.
+     * as backed up. Stops at [deadline] or when [cancelled], also in the middle of a big file (which goes
+     * on from there next time); what was done is kept.
      */
     fun run(
         archive: Archive,
@@ -314,39 +482,55 @@ object Backup {
         val r = Result()
         val name = cfg.name
         val log = log(archive, kind)
+        val partials = cfg.partials(kind)
+        val stop = { cancelled() || System.currentTimeMillis() > deadline }
+        // Big videos last, so that one of them never keeps many photos waiting (the order is otherwise kept).
         val todo = items(archive, cfg).filter { log.remote(it.file, it.size) == null }
-        var errorsInARow = 0
+            .sortedBy { if (it.first) 0 else if (it.size > BIG) 2 else 1 }
         var bigRefused = false
         for ((i, it) in todo.withIndex()) {
-            if (cancelled() || System.currentTimeMillis() > deadline) { r.left = todo.size - i; break }
+            if (stop()) { r.left = todo.size - i; break }
             if (i % 5 == 0) progress(i, todo.size)
             if (!it.file.exists()) continue
             val big = t is FileTarget && it.size >= FAT32_MAX
             // Once the disk refused one huge file, don't write gigabytes again just to be refused.
             if (big && bigRefused) { r.tooBig++; continue }
-            val res = runCatching { copyOne(t, it, "$name/${it.remote}") }
+            val res = runCatching { copyOne(t, it, safePath("$name/${it.remote}"), partials, stop) }
             val ok = res.getOrNull()
+            val e = res.exceptionOrNull()
+            if (e is Stopped) { r.left = todo.size - i; break }
             if (ok != null) {
                 log.put(it.file, it.size, ok)
                 r.copied++
                 r.bytes += it.size
-                errorsInARow = 0
-            } else if (big) {
+                continue
+            }
+            if (e != null) {
+                // One bad file must not stop the others; a lost connection or a full target must.
+                if (!t.alive()) {
+                    r.left = todo.size - i
+                    r.stopReason = "ההעתקה נעצרה כי החיבור ל${t.label} נותק. בפעם הבאה היא תמשיך מאותה נקודה."
+                    break
+                }
+                val free = t.free()
+                if (free in 0 until minOf(it.size, FAT32_MAX) + SPARE) {
+                    r.left = todo.size - i
+                    r.stopReason = "ההעתקה נעצרה כי כמעט נגמר המקום הפנוי ב${t.label} (נשארו ${fmtSize(free)})."
+                    break
+                }
+            }
+            if (big) {
                 bigRefused = true
                 r.tooBig++
             } else {
                 r.failed++
-                // A lost connection (or a full PC) fails every file, each after a long timeout: stop.
-                if (res.isFailure && ++errorsInARow >= 3) {
-                    r.left = todo.size - i - 1
-                    r.stopReason = "ההעתקה נעצרה כי כמה קבצים ברצף נכשלו – אולי החיבור נותק, או שאין מספיק מקום שם (${t.label}). " +
-                        "(${res.exceptionOrNull()?.message ?: "שגיאה"})"
-                    break
-                }
+                if (r.failedNames.size < 4) r.failedNames += it.file.name
             }
         }
         progress(todo.size, todo.size)
-        if (r.left == 0 && r.failed == 0) runCatching { pruneChats(t, name, log) }
+        log.save()
+        if (r.stopReason != null && !t.alive()) return r
+        if (r.left == 0) runCatching { pruneChats(t, name, log) }
         log.save()
         // The archive's own records (dates, groups, content), so a restore has them too.
         for (meta in listOf(".index.json", ".wa-groups.json", ".favorites.json", ".content.json", ".takeout.json", ".backup-wa.json")) {
@@ -384,34 +568,55 @@ object Backup {
         }
     }
 
+    /** Free space always left in the backup's disk. */
+    private const val SPARE = 50L shl 20
+
+    private val BAD_CHARS = Regex("[\\\\:*?\"<>|\\u0000-\\u001F]")
+    private val BAD_NAMES = Regex("CON|PRN|AUX|NUL|COM\\d|LPT\\d", RegexOption.IGNORE_CASE)
+
+    /** [path] with names Windows and portable disks accept: on the phone a file (a WhatsApp document, say) can have any name. */
+    private fun safePath(path: String): String = path.split('/').joinToString("/") { part ->
+        var n = shortName(part.replace(BAD_CHARS, "_"))
+        if (n.endsWith('.') || n.endsWith(' ')) n = n.dropLast(1) + "_"
+        if (BAD_NAMES.matches(n.substringBefore('.'))) "_$n" else n
+    }
+
+    /** "a/b.jpg" -> "a/b (2).jpg". */
+    private fun numbered(path: String, n: Int): String {
+        val dot = path.lastIndexOf('.')
+        return if (dot > path.lastIndexOf('/') + 1) path.substring(0, dot) + " ($n)" + path.substring(dot) else "$path ($n)"
+    }
+
     /** Puts one file in the backup; returns its path there, or null if it failed. */
-    private fun copyOne(t: BackupTarget, it: Item, path: String): String? {
+    private fun copyOne(t: BackupTarget, it: Item, path: String, partials: Partials, stop: () -> Boolean): String? {
         t.mkdirs(path.substringBeforeLast('/'))
         var p = path
         var n = 1
         while (true) {
             val existing = t.size(p)
-            if (existing < 0) return if (t.put(it.file, p, it.time)) p else null
-            if (existing == it.size && t.same(it.file, p)) return p // already there (e.g. after reinstalling)
+            if (existing < 0) return if (t.put(it.file, p, it.time, partials, stop)) p else null
+            if (existing == it.size && t.same(it.file, p, stop)) return p // already there (e.g. after reinstalling)
             // A different file with the same name: never replace it, use "name (2).jpg".
             n++
-            p = path.substringBeforeLast('.') + " ($n)." + path.substringAfterLast('.')
+            p = numbered(path, n)
         }
     }
 
     /**
-     * Deletes from the phone what [cfg] asks for – only files that are in the PC backup with the
-     * same size, checked on the PC right now. Never touches anything that wasn't backed up.
+     * Deletes from the phone what [cfg] asks for – only files that are in the PC backup, read from the
+     * PC right now and the same to the last byte. Never touches favorites, photos still in the gallery, or
+     * anything that wasn't backed up. Goes on next time if [stop] ends it.
      */
-    fun autoDelete(archive: Archive, cfg: BackupConfig, t: BackupTarget, key: String, r: Result) {
+    fun autoDelete(archive: Archive, cfg: BackupConfig, t: BackupTarget, key: String, r: Result, stop: () -> Boolean) {
         val mode = cfg.deleteMode
         if (mode == 0) return
         val cutoff = System.currentTimeMillis() - cfg.deleteDays * 86_400_000L
         val groups = cfg.deleteGroups
+        val favs = archive.favorites()
         // Found before deleting anything: a WhatsApp file counts as backed up through its archive copy.
         val chosen = items(archive, cfg, withCopied = true).mapNotNull {
             val m = it.media ?: return@mapNotNull null
-            if (m.time > cutoff) return@mapNotNull null
+            if (m.time > cutoff || archive.rel(it.file) in favs) return@mapNotNull null
             val wanted = when (mode) {
                 1 -> m.inPlace && m.group != null && m.group in groups
                 2 -> m.inPlace
@@ -420,9 +625,16 @@ object Backup {
             if (!wanted) return@mapNotNull null
             backedUp(archive, key, it.file, it.size)?.let { b -> Triple(it, m, b) }
         }
+        // A WhatsApp file and its archive copy share one file in the backup, compared once.
+        val same = HashMap<String, Boolean>()
         for ((it, m, b) in chosen) {
-            val (remote, size) = b
-            if (runCatching { t.size(remote) }.getOrDefault(-1L) != size) continue
+            if (stop()) break
+            val ok = same.getOrPut(b.remote) { runCatching { t.same(b.local, b.remote, stop) }.getOrDefault(false) }
+            if (!ok) {
+                if (stop() || !t.alive()) break
+                log(archive, key).forget(b.local) // missing or damaged there: the next backup copies it again
+                continue
+            }
             if (it.file.delete()) {
                 if (!m.inPlace) archive.forget(it.file)
                 r.deleted++
@@ -431,5 +643,6 @@ object Backup {
             }
         }
         archive.saveIndex()
+        log(archive, key).save()
     }
 }

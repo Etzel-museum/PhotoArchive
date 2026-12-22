@@ -43,7 +43,11 @@ class DirCache(private val file: File) {
         }
         var d = dirs[dir.path]
         if (fresh || d == null || d.mtime != m) {
-            val kids = dir.listFiles() ?: emptyArray()
+            val kids = dir.listFiles()
+            if (kids == null) { // couldn't be read this time: not the same as empty, so nothing is remembered
+                if (dirs.remove(dir.path) != null) changed = true
+                return
+            }
             // A folder changed in the last few seconds may change again within the same timestamp
             // (some file systems count in 1–2 s steps), so its list is not trusted next time.
             val stamp = if (System.currentTimeMillis() - m < 5_000) -1L else m

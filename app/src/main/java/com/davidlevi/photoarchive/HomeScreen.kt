@@ -56,19 +56,29 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         }
     }
 
-    /** The reminder: red when there was never a backup, or the last one is over two weeks old. */
+    /**
+     * The reminder: red when there was never a backup, the last one is over two weeks old, or it couldn't
+     * copy everything. Also says how many photos are still in no backup.
+     */
     private fun showBackup() {
         val cfg = BackupConfig(a)
         val last = maxOf(cfg.lastPc, cfg.lastDisk)
         val days = if (last == 0L) -1 else ((System.currentTimeMillis() - last) / 86_400_000L).toInt()
         backupLine.text = when {
             last == 0L && !cfg.pcReady -> "⚠ עוד אין גיבוי מחוץ לטלפון – לחצו כאן להגדרה"
-            last == 0L -> "⚠ עוד לא בוצע גיבוי"
+            last == 0L -> "⚠ עוד לא הושלם גיבוי"
+            cfg.notCopied > 0 -> "⚠ בגיבוי האחרון (${fmtDate(last)}) ${fmtCount(cfg.notCopied)} קבצים לא הועתקו"
             days == 0 -> "✓ גיבוי אחרון: היום"
             days == 1 -> "✓ גיבוי אחרון: אתמול"
             days <= 14 -> "✓ גיבוי אחרון: לפני $days ימים"
             else -> "⚠ הגיבוי האחרון היה לפני $days ימים"
         }
-        backupLine.setTextColor(if (cfg.backupLate) pal.warn else pal.text)
+        backupLine.setTextColor(if (cfg.backupLate || cfg.notCopied > 0) pal.warn else pal.text)
+        if (!cfg.backupSet) return
+        val said = backupLine.text
+        a.async({ runCatching { Backup.waiting(a.archive, cfg) }.getOrDefault(0) }) { n ->
+            // Only if nothing newer was written there meanwhile.
+            if (n > 0 && backupLine.text == said) backupLine.text = "$said\nעוד לא בגיבוי: ${fmtCount(n)} קבצים"
+        }
     }
 }

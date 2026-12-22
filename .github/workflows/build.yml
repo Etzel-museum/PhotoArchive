@@ -55,11 +55,15 @@ jobs:
           cp $src/app-universal-release.apk out/PhotoArchive.apk
           cp $src/app-arm64-v8a-release.apk out/PhotoArchive-arm64.apk
           cp $src/app-armeabi-v7a-release.apk out/PhotoArchive-arm32.apk
-          # Signed with the release key, and not debuggable.
+          # Signed with the release key (this is its public fingerprint), and not debuggable. An APK signed
+          # with any other key could not be installed over the previous version.
+          cert=038bed23ebc7a9e11dd8c01c2ddbfcab06815a547043bf4282cc14f947fa969c
           bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           for f in out/*.apk; do
-            "$bt/apksigner" verify --print-certs "$f" | grep -q "CN=PhotoArchive"
-            ! "$bt/aapt" dump badging "$f" | grep -q "application-debuggable"
+            "$bt/apksigner" verify --print-certs "$f" > certs.txt
+            "$bt/aapt" dump badging "$f" > badging.txt
+            if ! grep -qi "SHA-256 digest: $cert" certs.txt; then echo "::error::$f is not signed with the release key"; exit 1; fi
+            if grep -q "application-debuggable" badging.txt; then echo "::error::$f is debuggable"; exit 1; fi
           done
           # Each APK must hold exactly the processors it is meant for.
           abis() { unzip -Z1 "$1" 'lib/*' | cut -d/ -f2 | sort -u | xargs; }

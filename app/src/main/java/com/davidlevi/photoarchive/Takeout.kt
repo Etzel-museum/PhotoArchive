@@ -23,12 +23,15 @@ object Takeout {
         var items = 0
         var dups = 0
         var bytes = 0L
+        /** Part -> how many files in it the app doesn't know, so they are not in the archive. */
+        val unknown = java.util.TreeMap<Int, Int>()
 
         val missing: List<Int> get() = (1..maxOf(total, parts.maxOrNull() ?: 0)).filter { it !in parts }
         val complete: Boolean get() = total > 0 && missing.isEmpty()
 
         fun toJson(): JSONObject = JSONObject().put("parts", JSONArray(parts.toList())).put("total", total)
             .put("items", items).put("dups", dups).put("bytes", bytes)
+            .put("unknown", JSONObject().apply { for ((k, v) in unknown) put(k.toString(), v) })
 
         companion object {
             fun from(o: JSONObject) = Export().apply {
@@ -37,6 +40,7 @@ object Takeout {
                 items = o.optInt("items")
                 dups = o.optInt("dups")
                 bytes = o.optLong("bytes")
+                o.optJSONObject("unknown")?.let { m -> for (k in m.keys()) k.toIntOrNull()?.let { n -> unknown[n] = m.optInt(k) } }
             }
         }
     }
@@ -163,17 +167,16 @@ object Takeout {
             }
             val exp = st.export(p.exportId)
             var partFailed = 0
-            var unknown = 0
+            var others = emptyList<String>()
             var finished = false
             z.use {
                 val entries = z.entries().toList().filter { !it.isDirectory }
                 val media = entries.filter { Media.isMedia(File(it.name)) }
                 // Not a photo or video (Takeout's own .json/.html aside): not imported, so the zip must stay.
-                unknown = entries.count {
-                    !it.name.endsWith(".json", ignoreCase = true) && !it.name.endsWith(".html", ignoreCase = true) &&
-                        !Media.isMedia(File(it.name))
+                others = entries.map { it.name }.filter {
+                    !it.endsWith(".json", ignoreCase = true) && !it.endsWith(".html", ignoreCase = true) && !Media.isMedia(File(it))
                 }
-                r.skipped += unknown
+                r.skipped += others.size
                 val need = media.sumOf { maxOf(it.size, 0L) }
                 val free = StatFs(archive.root.path).availableBytes
                 if (free < need + (200L shl 20)) {
@@ -204,14 +207,17 @@ object Takeout {
                 progress("חלק ${p.number}", media.size, media.size)
                 finished = true
             }
-            if (finished && partFailed == 0 && unknown == 0) {
+            if (finished && partFailed == 0 && others.isEmpty()) {
                 exp.parts += p.number
+                exp.unknown.remove(p.number)
                 r.done += p
                 p.file.delete()
             } else if (finished && partFailed == 0) {
                 exp.parts += p.number
-                r.problems += "חלק ${p.number}: יש בו ${fmtCount(unknown)} קבצים שאינם תמונה או סרטון מוכרים, ולכן הקובץ לא נמחק. " +
-                    "כדאי לשמור אותו (למשל במחשב) – אחרת הקבצים האלה יישארו רק בגוגל."
+                exp.unknown[p.number] = others.size
+                val names = others.take(3).joinToString(", ") { File(it).name } + (if (others.size > 3) "…" else "")
+                r.problems += "חלק ${p.number}: יש בו ${fmtCount(others.size)} קבצים שאינם תמונה או סרטון מוכרים ($names), " +
+                    "ולכן הקובץ לא נמחק. כדאי לשמור אותו (למשל במחשב) – אחרת הקבצים האלה יישארו רק בגוגל."
             } else if (finished) {
                 r.problems += "חלק ${p.number}: ${fmtCount(partFailed)} קבצים לא יובאו. הקובץ לא נמחק – אפשר לייבא אותו שוב."
             }

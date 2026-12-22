@@ -3,10 +3,15 @@ package com.davidlevi.photoarchive
 import android.app.AlertDialog
 import android.view.View
 import android.widget.CheckBox
+import java.io.File
 
 /** Lists the phone's photo folders; the checked ones are moved into the archive. */
 class ScanScreen(a: MainActivity) : Screen(a) {
     private var folders: List<Scanner.Folder> = emptyList()
+    /** The phone was searched, so [folders] is real and may be saved. */
+    private var scanned = false
+    /** Automatic collecting was turned on before that: start from the usual folders. */
+    private var useDefaults = false
     private val status = a.label("מחפש תמונות וסרטונים בטלפון…", 16f, pal.text2)
     private val list = a.vbox()
     private val keepText = a.label("", 16f, pal.text)
@@ -50,13 +55,18 @@ class ScanScreen(a: MainActivity) : Screen(a) {
 
     private fun setAuto(on: Boolean) {
         cfg.autoCollect = on
+        useDefaults = on && !scanned
         saveAutoFolders()
         AutoWork.schedule(a)
         updateAutoInfo()
     }
 
+    /** Chosen folders that can't be reached now (on a memory card that is out) aren't in the list, and stay chosen. */
     private fun saveAutoFolders() {
-        if (cfg.autoCollect && folders.isNotEmpty()) cfg.collectFolders = folders.filter { it.checked }.mapTo(HashSet()) { it.dir.path }
+        if (!cfg.autoCollect || !scanned) return
+        val listed = folders.mapTo(HashSet()) { it.dir.path }
+        val away = cfg.collectFolders.filter { it !in listed }
+        cfg.collectFolders = (away + folders.filter { it.checked }.map { it.dir.path }).toSet()
     }
 
     private fun updateAutoInfo() {
@@ -74,13 +84,23 @@ class ScanScreen(a: MainActivity) : Screen(a) {
         status.text = "מחפש תמונות וסרטונים בטלפון…"
         list.removeAllViews()
         updateGo()
-        a.async({ Scanner.findFolders(a, a.archive.root) }) {
-            folders = it
-            // With automatic collecting on, the marks show (and edit) its folders.
-            if (cfg.autoCollect) for (f in it) f.checked = f.dir.path in cfg.collectFolders
-            status.text = if (it.isEmpty()) "לא נמצאו בטלפון תמונות להעברה."
+        a.async({ Scanner.findFolders(a, a.archive.root) }) { found ->
+            // With automatic collecting on, the marks show (and edit) its folders – also those empty right now,
+            // e.g. right after everything in them was collected.
+            var all = found
+            if (cfg.autoCollect && !useDefaults) {
+                val chosen = cfg.collectFolders
+                for (f in found) f.checked = f.dir.path in chosen
+                val listed = found.mapTo(HashSet()) { it.dir.path }
+                all = found + chosen.filter { it !in listed }.map { File(it) }.filter { it.isDirectory }.map { Scanner.emptyFolder(it) }
+            }
+            useDefaults = false
+            folders = all
+            scanned = true
+            status.text = if (found.isEmpty()) "לא נמצאו בטלפון תמונות להעברה."
             else "סמנו את התיקיות שרוצים להעביר לארכיון:"
-            for ((i, f) in it.withIndex()) {
+            list.removeAllViews()
+            for ((i, f) in all.withIndex()) {
                 if (i > 0) list.addView(View(a).apply { setBackgroundColor(pal.line) }, lp(MATCH, a.dpi(1)))
                 list.addView(row(f))
             }
@@ -97,7 +117,9 @@ class ScanScreen(a: MainActivity) : Screen(a) {
         addView(cb)
         addView(a.vbox().apply {
             addView(a.label(f.label, 16f, pal.text, bold = true))
-            addView(a.label("${fmtCount(f.files.size)} פריטים · ${fmtSize(f.bytes)}", 14f, pal.muted))
+            addView(a.label(
+                if (f.files.isEmpty()) "ריקה כרגע" else "${fmtCount(f.files.size)} פריטים · ${fmtSize(f.bytes)}", 14f, pal.muted
+            ))
         }, lp(0, WRAP, 1f))
         setOnClickListener { cb.toggle() }
     }
@@ -114,7 +136,7 @@ class ScanScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun confirmMove() {
-        val chosen = folders.filter { it.checked }
+        val chosen = folders.filter { it.checked && it.files.isNotEmpty() }
         if (chosen.isEmpty()) return
         val keep = if (a.archive.keepDays == 0) "" else "\n\nמה שצולם ${keepLabel(a.archive.keepDays)} יישאר בגלריה."
         AlertDialog.Builder(a)

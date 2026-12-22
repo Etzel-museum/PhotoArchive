@@ -26,7 +26,7 @@ class Archive private constructor(ctx: Context) {
         @Synchronized get() {
             if (contentFor != root.path) {
                 contentIndex = ContentIndex(File(root, ".content.json"))
-                contentFor = root.path
+                contentFor = reachable()
             }
             return contentIndex!!
         }
@@ -67,10 +67,21 @@ class Archive private constructor(ctx: Context) {
     @Synchronized
     fun ensure() {
         root.mkdirs()
+        if (reachable() == null) {
+            index.clear()
+            indexFor = null
+            return
+        }
         val nm = File(root, ".nomedia")
         if (!nm.exists()) runCatching { nm.createNewFile() }
         if (indexFor != root.path) loadIndex()
     }
+
+    /**
+     * The archive's path, or null while it can't be reached (it is on a memory card that is out). Its records
+     * must not be taken for empty then, or the next save would replace the real ones once the card is back.
+     */
+    private fun reachable(): String? = root.path.takeIf { root.isDirectory }
 
     private fun loadIndex() {
         index.clear()
@@ -86,6 +97,7 @@ class Archive private constructor(ctx: Context) {
 
     @Synchronized
     fun saveIndex() {
+        if (indexFor != root.path) return
         val o = JSONObject()
         for ((k, v) in index) o.put(k, JSONArray().put(v.time).put(v.src.key).apply { if (v.google) put(1) })
         writeRecord(indexFile, o.toString())
@@ -94,7 +106,8 @@ class Archive private constructor(ctx: Context) {
     /** Path inside the archive ("2019/03/IMG_1.jpg"). */
     fun rel(f: File) = f.path.removePrefix(root.path + "/")
 
-    private fun dirFor(time: Long): File =
+    /** The folder a photo taken at [time] belongs in. */
+    fun dirFor(time: Long): File =
         zoned(time).let { File(root, String.format(Locale.US, "%04d/%02d", it.year, it.monthValue)) }
 
     /**
@@ -197,7 +210,8 @@ class Archive private constructor(ctx: Context) {
         val dir = dirFor(time)
         dir.mkdirs()
         val dest = freeName(dir, f.name)
-        val ok = try { copyVerified(f, dest) } catch (e: Exception) { false }
+        // The original stays, so there is no need to wait for the disk after every file.
+        val ok = try { copyVerified(f, dest, sync = false) } catch (e: Exception) { false }
         if (!ok) { dest.delete(); return null }
         dest.setLastModified(time)
         synchronized(this) { index[rel(dest)] = Entry(time, src) }
@@ -277,7 +291,7 @@ class Archive private constructor(ctx: Context) {
     fun groups(): Map<String, String> {
         if (groupsFor != root.path) {
             groupMap.clear()
-            groupsFor = root.path
+            groupsFor = reachable()
             loadRecord(groupsFile) { text ->
                 val o = JSONObject(text)
                 for (k in o.keys()) groupMap[k] = o.getString(k)
@@ -307,7 +321,7 @@ class Archive private constructor(ctx: Context) {
     private fun loadedFavs(): HashSet<String> {
         if (favsFor != root.path) {
             favs.clear()
-            favsFor = root.path
+            favsFor = reachable()
             loadRecord(favoritesFile) { text ->
                 val o = JSONArray(text)
                 for (i in 0 until o.length()) favs.add(o.getString(i))
@@ -371,7 +385,7 @@ class Archive private constructor(ctx: Context) {
         var favChanged = false
         fun move(m: MediaItem): Boolean {
             if (!m.file.exists()) return false
-            val dest = freeName(trashDir, "${now}_${m.file.name}")
+            val dest = freeName(trashDir, "${now}_${shortName(m.file.name)}")
             if (!moveFile(m.file, dest)) return false
             val fav = f.remove(rel(m.file))
             if (fav) favChanged = true
