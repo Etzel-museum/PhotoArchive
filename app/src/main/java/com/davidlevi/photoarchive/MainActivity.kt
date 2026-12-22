@@ -83,8 +83,13 @@ class MainActivity : Activity() {
         if (hasAccess()) start() else push(PermissionScreen(this))
     }
 
+    /** The app is on the screen (between onResume and onPause). */
+    @Volatile var visible = false
+        private set
+
     override fun onResume() {
         super.onResume()
+        visible = true
         if (firstResume) { firstResume = false; return }
         val top = stack.lastOrNull() ?: return
         if (top is PermissionScreen) { if (hasAccess()) start() } else top.onShow()
@@ -92,6 +97,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        visible = false
         stack.lastOrNull()?.onHide()
     }
 
@@ -183,8 +189,19 @@ class MainActivity : Activity() {
      */
     fun <T> job(name: String, work: () -> T, progress: Progress? = null, done: (T) -> Unit): Boolean {
         if (!Jobs.current.compareAndSet(null, name)) { progress?.close(); return !busy() }
+        // A long job keeps running when the app is left or the screen goes off, with a notification.
+        if (progress != null) {
+            askNotifications()
+            progress.background = true
+            JobService.start(applicationContext, name, if (progress.canStop) progress.cancel else null)
+        }
         Thread {
-            val r = runCatching { try { work() } finally { Jobs.current.set(null) } }
+            val r = runCatching {
+                try { work() } finally {
+                    Jobs.current.set(null)
+                    if (progress != null) JobService.stop(applicationContext, visible)
+                }
+            }
             ui.post {
                 progress?.close()
                 if (isDestroyed) return@post
@@ -195,8 +212,10 @@ class MainActivity : Activity() {
     }
 
     /** A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open. */
-    inner class Progress(title: String, canStop: Boolean = true) {
+    inner class Progress(title: String, val canStop: Boolean = true) {
         val cancel = AtomicBoolean(false)
+        /** Also shown in the notification ([JobService]). */
+        @Volatile var background = false
         private val text = label("מתחיל…", 15f, pal.text)
         private val bar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
         private val dlg = AlertDialog.Builder(this@MainActivity)
@@ -215,7 +234,12 @@ class MainActivity : Activity() {
         }
 
         /** From any thread. [total] 0 = length unknown. */
-        fun update(what: String, done: Int, total: Int) = post {
+        fun update(what: String, done: Int, total: Int) {
+            if (background) JobService.update(applicationContext, what, done, total)
+            show(what, done, total)
+        }
+
+        private fun show(what: String, done: Int, total: Int) = post {
             bar.isIndeterminate = total == 0
             if (total > 0) { bar.max = total; bar.progress = done }
             text.text = if (total > 0) "$what: ${fmtCount(done)} מתוך ${fmtCount(total)}" else "$what…"
@@ -223,8 +247,18 @@ class MainActivity : Activity() {
 
         fun close() {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            if (dlg.isShowing) dlg.dismiss()
+            runCatching { if (dlg.isShowing) dlg.dismiss() }
         }
+    }
+
+    /** Android 13+: the notification of a long job needs this permission; asked once, the job runs either way. */
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val p = getSharedPreferences("prefs", MODE_PRIVATE)
+        if (p.getBoolean("askedNotifications", false)) return
+        p.edit().putBoolean("askedNotifications", true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
     }
 
     fun post(r: () -> Unit) {

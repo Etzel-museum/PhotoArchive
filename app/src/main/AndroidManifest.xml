@@ -23,6 +23,12 @@
     <!-- The in-app update hands the downloaded file to Android's installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- A long job (backup, move, import) keeps running in the background, with a notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- So "open WhatsApp" can find the app on Android 11+. -->
     <queries>
         <package android:name="com.whatsapp" />
@@ -67,6 +73,11 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".JobService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- ML Kit's usage-statistics uploader: without its backend list nothing is ever sent. -->
         <service
