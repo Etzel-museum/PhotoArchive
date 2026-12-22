@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The archive can live on internal storage or an SD card, so expose any path. -->
+<!-- Only what the app hands to other apps: files on the phone's storage or a memory card / USB disk
+     (all under /storage), and the downloaded update for the installer. Nothing of the app's private data. -->
 <paths>
     <root-path
-        name="root"
-        path="." />
+        name="storage"
+        path="storage/" />
+    <cache-path
+        name="update"
+        path="update/" />
 </paths>

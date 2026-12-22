@@ -118,7 +118,9 @@ object WhatsApp {
 
     private fun mediaDirs(w: WaApp): List<File> =
         File(w.root, "Media").listFiles()?.filter {
-            it.isDirectory && (it.name.endsWith("Images") || it.name.endsWith("Video") || it.name.endsWith("Animated Gifs"))
+            // "Documents" also holds photos/videos sent as a document (full quality); only those are listed.
+            it.isDirectory && (it.name.endsWith("Images") || it.name.endsWith("Video") || it.name.endsWith("Video Notes") ||
+                it.name.endsWith("Animated Gifs") || it.name.endsWith("Documents"))
         } ?: emptyList()
 
     /**

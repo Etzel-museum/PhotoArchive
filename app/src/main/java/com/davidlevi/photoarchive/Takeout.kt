@@ -50,8 +50,8 @@ object Takeout {
         val exports = HashMap<String, Export>()
 
         init {
-            runCatching {
-                val o = JSONObject(file.readText())
+            loadRecord(file) { text ->
+                val o = JSONObject(text)
                 o.optJSONObject("meta")?.let { m -> for (k in m.keys()) meta[k] = m.getLong(k) }
                 o.optJSONObject("undated")?.let { m -> for (k in m.keys()) undated[k] = m.getString(k) }
                 o.optJSONObject("exports")?.let { m -> for (k in m.keys()) exports[k] = Export.from(m.getJSONObject(k)) }
@@ -63,9 +63,7 @@ object Takeout {
             o.put("meta", JSONObject().apply { for ((k, v) in meta) put(k, v) })
             o.put("undated", JSONObject().apply { for ((k, v) in undated) put(k, v) })
             o.put("exports", JSONObject().apply { for ((k, v) in exports) put(k, v.toJson()) })
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(o.toString())
-            tmp.renameTo(file)
+            writeRecord(file, o.toString())
         }
 
         fun export(id: String): Export = exports.getOrPut(id) { Export() }
@@ -165,11 +163,17 @@ object Takeout {
             }
             val exp = st.export(p.exportId)
             var partFailed = 0
+            var unknown = 0
             var finished = false
             z.use {
                 val entries = z.entries().toList().filter { !it.isDirectory }
                 val media = entries.filter { Media.isMedia(File(it.name)) }
-                r.skipped += entries.count { !it.name.endsWith(".json", ignoreCase = true) && !Media.isMedia(File(it.name)) }
+                // Not a photo or video (Takeout's own .json/.html aside): not imported, so the zip must stay.
+                unknown = entries.count {
+                    !it.name.endsWith(".json", ignoreCase = true) && !it.name.endsWith(".html", ignoreCase = true) &&
+                        !Media.isMedia(File(it.name))
+                }
+                r.skipped += unknown
                 val need = media.sumOf { maxOf(it.size, 0L) }
                 val free = StatFs(archive.root.path).availableBytes
                 if (free < need + (200L shl 20)) {
@@ -200,10 +204,14 @@ object Takeout {
                 progress("חלק ${p.number}", media.size, media.size)
                 finished = true
             }
-            if (finished && partFailed == 0) {
+            if (finished && partFailed == 0 && unknown == 0) {
                 exp.parts += p.number
                 r.done += p
                 p.file.delete()
+            } else if (finished && partFailed == 0) {
+                exp.parts += p.number
+                r.problems += "חלק ${p.number}: יש בו ${fmtCount(unknown)} קבצים שאינם תמונה או סרטון מוכרים, ולכן הקובץ לא נמחק. " +
+                    "כדאי לשמור אותו (למשל במחשב) – אחרת הקבצים האלה יישארו רק בגוגל."
             } else if (finished) {
                 r.problems += "חלק ${p.number}: ${fmtCount(partFailed)} קבצים לא יובאו. הקובץ לא נמחק – אפשר לייבא אותו שוב."
             }

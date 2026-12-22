@@ -57,8 +57,12 @@ class MediaItem(
 }
 
 object Media {
-    private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "dng", "bmp")
-    private val VIDEO_EXT = setOf("mp4", "3gp", "mkv", "mov", "webm", "avi", "m4v")
+    private val IMAGE_EXT = setOf(
+        "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "dng", "bmp", "tif", "tiff", "avif",
+        // camera RAW files (kept and backed up even where the phone can't show them)
+        "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "srw"
+    )
+    private val VIDEO_EXT = setOf("mp4", "3gp", "3g2", "mkv", "mov", "webm", "avi", "m4v", "mpg", "mpeg", "mts", "m2ts", "wmv", "flv")
 
     fun isMedia(f: File): Boolean = f.extension.lowercase().let { it in IMAGE_EXT || it in VIDEO_EXT }
     fun isVideo(f: File): Boolean = f.extension.lowercase() in VIDEO_EXT
@@ -272,4 +276,25 @@ fun samePicture(a: File, b: File): Boolean {
     val ha = jpegImageHash(a) ?: return false
     val hb = jpegImageHash(b) ?: return false
     return ha.contentEquals(hb)
+}
+
+/**
+ * Reads one of the app's small record files (index, favorites, groups…). A file that can't be read
+ * or parsed is set aside as ".<name>.bad-<time>" rather than being treated as empty and overwritten
+ * by the next save, so what it held can still be recovered.
+ */
+fun loadRecord(f: File, parse: (String) -> Unit) {
+    if (!f.exists()) return
+    try {
+        parse(f.readText())
+    } catch (e: Exception) {
+        runCatching { f.renameTo(File(f.parentFile, ".${f.name}.bad-${System.currentTimeMillis()}")) }
+    }
+}
+
+/** Writes a record file whole or not at all: to a temporary file first, then renamed over the old one. */
+fun writeRecord(f: File, text: String) {
+    val tmp = File(f.parentFile, ".${f.name}.tmp")
+    tmp.writeText(text)
+    if (!tmp.renameTo(f)) tmp.delete() // the old file stays as it was
 }

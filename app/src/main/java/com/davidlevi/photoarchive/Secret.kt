@@ -68,26 +68,54 @@ object Lan {
     /** Mobile-network names some phones use (also for the extra links the carrier adds). */
     private val MOBILE = Regex("^(rmnet|ccmni|v4-|clat|pdp|seth|wwan|rev_rmnet|tun|ipsec|dummy)")
 
-    /** Interfaces of the mobile network and of a VPN: their addresses may look local, but they are not. */
+    /**
+     * Interfaces of the networks the phone joined (WiFi, mobile, VPN); with [mobileOnly], only mobile and VPN,
+     * whose addresses may look local but are not. The phone's own hotspot and USB tethering are not among them.
+     */
     @Suppress("DEPRECATION")
-    private fun mobileIfaces(ctx: Context): Set<String> {
+    private fun joinedIfaces(ctx: Context, mobileOnly: Boolean): Set<String> {
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
         return cm.allNetworks.mapNotNull { n ->
             val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                cm.getLinkProperties(n)?.interfaceName
-            } else null
+            val mobile = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            if (mobile || !mobileOnly) cm.getLinkProperties(n)?.interfaceName else null
         }.toSet()
     }
 
-    /** The phone's own addresses on local networks (WiFi, its hotspot, USB tethering), with their network size. */
-    fun localNets(ctx: Context): List<InterfaceAddress> {
-        val mobile = mobileIfaces(ctx)
+    /** The phone's own addresses on local networks, with the interface each one is on. */
+    private fun nets(ctx: Context): List<Pair<String, InterfaceAddress>> {
+        val mobile = joinedIfaces(ctx, mobileOnly = true)
         return (NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList())
             .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
             .filter { it.name !in mobile && !MOBILE.containsMatchIn(it.name) }
-            .flatMap { it.interfaceAddresses }
-            .filter { it.address != null && isLocal(it.address) }
+            .flatMap { i -> i.interfaceAddresses.map { i.name to it } }
+            .filter { it.second.address != null && isLocal(it.second.address) }
+    }
+
+    /** The phone's own addresses on local networks (WiFi, its hotspot, USB tethering), with their network size. */
+    fun localNets(ctx: Context): List<InterfaceAddress> = nets(ctx).map { it.second }
+
+    /** Networks the phone itself provides: its hotspot and USB tethering. */
+    fun hostedNets(ctx: Context): List<InterfaceAddress> {
+        val joined = joinedIfaces(ctx, mobileOnly = false)
+        return nets(ctx).filter { it.first !in joined }.map { it.second }
+    }
+
+    /** A network as text, e.g. "10.211.101.0/24". */
+    fun netName(n: InterfaceAddress): String {
+        val b = n.address.address.copyOf()
+        val bits = n.networkPrefixLength.toInt()
+        for (i in b.indices) {
+            val keep = (bits - i * 8).coerceIn(0, 8)
+            b[i] = (b[i].toInt() and (0xFF shl (8 - keep))).toByte()
+        }
+        return InetAddress.getByAddress(b).hostAddress + "/" + bits
+    }
+
+    /** The network [ip] is on, as seen from the phone (see [netName]), or null if it isn't on one. */
+    fun netOf(ctx: Context, ip: String): String? {
+        val a = runCatching { InetAddress.getByName(ip) }.getOrNull() ?: return null
+        return localNets(ctx).firstOrNull { samePrefix(it.address.address, a.address, it.networkPrefixLength.toInt()) }?.let { netName(it) }
     }
 
     private fun samePrefix(x: ByteArray, y: ByteArray, bits: Int): Boolean {
@@ -111,9 +139,10 @@ object Lan {
     /**
      * Computers that accept shared-folder connections (port 445) on every network the phone is on,
      * with their names if known. Each network is searched up to 254 addresses around the phone's own.
+     * [only] limits which networks are searched.
      */
-    fun findPcs(ctx: Context): List<Pair<String, String?>> {
-        val nets = localNets(ctx).filter { it.address.address.size == 4 }
+    fun findPcs(ctx: Context, only: ((InterfaceAddress) -> Boolean)? = null): List<Pair<String, String?>> {
+        val nets = localNets(ctx).filter { it.address.address.size == 4 && (only == null || only(it)) }
         val mine = nets.map { it.address.hostAddress }.toSet()
         val ips = LinkedHashSet<String>()
         for (n in nets) {

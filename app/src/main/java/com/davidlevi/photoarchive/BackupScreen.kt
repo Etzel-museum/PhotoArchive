@@ -379,12 +379,12 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             runCatching {
                 SmbTarget.open(a, h, s, u, pw).use { t ->
                     val o = Backup.checkOwner(t, n, cfg, takeOver)
-                    Triple(o, if (o == Backup.Owner.OTHER_PHONE) "" else Backup.destKey(a.archive, t, n, o, "pc"), t.serverGuid)
+                    Triple(o, if (o == Backup.Owner.OTHER_PHONE) "" else Backup.destKey(a.archive, t, n, o, "pc"), t.serverGuid to t.address)
                 }
             }
         }) { r ->
             wait.dismiss()
-            val (owner, key, guid) = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
+            val (owner, key, pc) = r.getOrElse { a.toast(it.message ?: "החיבור נכשל"); return@async }
             if (owner == Backup.Owner.OTHER_PHONE) {
                 AlertDialog.Builder(a).setTitle("השם כבר תפוס")
                     .setMessage("במחשב כבר יש גיבוי בשם „$n“ מטלפון אחר. זה אתה, בטלפון חדש?")
@@ -397,7 +397,8 @@ class BackupSetupScreen(a: MainActivity) : Screen(a) {
             cfg.share = s
             cfg.user = u
             cfg.password = pw
-            cfg.pcGuid = guid
+            cfg.pcGuid = pc.first
+            cfg.pcNet = Lan.netOf(a, pc.second) ?: ""
             if (key != cfg.pcDest) { cfg.lastPc = 0; cfg.lastError = null }
             cfg.pcDest = key
             AutoWork.schedule(a)

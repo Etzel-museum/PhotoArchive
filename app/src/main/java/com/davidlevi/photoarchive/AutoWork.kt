@@ -97,7 +97,7 @@ object AutoWork {
         // Only on WiFi, the hotspot or a USB cable: on the mobile network alone there is no PC to reach.
         if (cfg.pcReady && cfg.auto && !stopped() && Lan.localNets(ctx).isNotEmpty()) {
             try {
-                SmbTarget.openSaved(ctx, cfg).use { t ->
+                SmbTarget.openSaved(ctx, cfg, auto = true).use { t ->
                     val owner = Backup.checkOwner(t, cfg.name, cfg)
                     if (owner == Backup.Owner.OTHER_PHONE) {
                         error("תיקיית הגיבוי „${cfg.name}“ שייכת לטלפון אחר")

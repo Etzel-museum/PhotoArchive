@@ -153,7 +153,8 @@ class SmbTarget private constructor(
     private val session: Session,
     private val share: DiskShare,
     override val label: String,
-    /** The PC's own id (sent before logging in). */
+    /** The address it was reached at, and the PC's own id (sent before logging in). */
+    val address: String,
     val serverGuid: String
 ) : BackupTarget() {
     private val made = HashSet<String>()
@@ -259,24 +260,36 @@ class SmbTarget private constructor(
          * Opens the saved PC's share. On a hotspot or a USB cable the PC gets a new address almost every
          * time, so if it isn't at the saved one, the networks the phone is on are searched for the same PC
          * (by its id) and the new address is saved. The password is only ever sent to that PC.
+         * The [auto]matic run searches only the phone's hotspot / USB cable and the network the PC was
+         * last found on, never other networks (at work, in a café…).
          */
-        fun openSaved(ctx: Context, cfg: BackupConfig): SmbTarget {
-            val pw = cfg.password ?: ""
+        fun openSaved(ctx: Context, cfg: BackupConfig, auto: Boolean = false): SmbTarget {
+            val pw = cfg.password
+                ?: error("צריך להזין שוב את סיסמת המחשב: בגיבוי ← „שינוי פרטי החיבור“.")
             val guid = cfg.pcGuid
+            fun found(t: SmbTarget): SmbTarget {
+                Lan.netOf(ctx, t.address)?.let { cfg.pcNet = it }
+                return t
+            }
             if (guid.isEmpty()) {
                 // Set up before 0.5.2: learn the PC's id on the first connection.
                 val t = open(ctx, cfg.host, cfg.share, cfg.user, pw)
                 if (t.serverGuid.isNotEmpty()) cfg.pcGuid = t.serverGuid
-                return t
+                return found(t)
             }
             // Still at the saved address: connect there (a wrong password or share is reported as is).
             val saved = Lan.resolveLocal(ctx, cfg.host)?.hostAddress
-            if (saved != null && guidAt(saved) == guid) return open(ctx, saved, cfg.share, cfg.user, pw)
-            for ((ip, _) in Lan.findPcs(ctx)) {
+            if (saved != null && guidAt(saved) == guid) return found(open(ctx, saved, cfg.share, cfg.user, pw))
+            val only: ((java.net.InterfaceAddress) -> Boolean)? = if (!auto) null else {
+                val hosted = Lan.hostedNets(ctx).map { Lan.netName(it) }.toSet()
+                val last = cfg.pcNet
+                ({ n: java.net.InterfaceAddress -> Lan.netName(n).let { it in hosted || it == last } })
+            }
+            for ((ip, _) in Lan.findPcs(ctx, only)) {
                 if (ip == saved || guidAt(ip) != guid) continue
                 val t = open(ctx, ip, cfg.share, cfg.user, pw)
                 cfg.host = ip
-                return t
+                return found(t)
             }
             error(
                 if (Lan.localNets(ctx).isEmpty()) "הטלפון לא מחובר לשום רשת עם המחשב (WiFi, נקודה חמה או כבל USB)."
@@ -299,7 +312,7 @@ class SmbTarget private constructor(
                 val share = runCatching { session.connectShare(shareName) as DiskShare }
                     .getOrElse { session.close(); conn.close(); error("לא נמצאה במחשב תיקייה משותפת בשם „$shareName“, או שאין למשתמש הרשאה אליה.") }
                 val guid = runCatching { conn.connectionContext.serverGuid?.toString() }.getOrNull() ?: ""
-                return SmbTarget(client, conn, session, share, "המחשב (${addr.hostAddress})", guid)
+                return SmbTarget(client, conn, session, share, "המחשב (${addr.hostAddress})", addr.hostAddress, guid)
             } catch (e: Exception) {
                 client.close()
                 throw e

@@ -75,9 +75,8 @@ class Archive private constructor(ctx: Context) {
     private fun loadIndex() {
         index.clear()
         indexFor = root.path
-        if (!indexFile.exists()) return
-        runCatching {
-            val o = JSONObject(indexFile.readText())
+        loadRecord(indexFile) { text ->
+            val o = JSONObject(text)
             for (k in o.keys()) {
                 val e = o.getJSONArray(k)
                 index[k] = Entry(e.getLong(0), Src.of(e.getString(1)), e.optInt(2) == 1)
@@ -89,9 +88,7 @@ class Archive private constructor(ctx: Context) {
     fun saveIndex() {
         val o = JSONObject()
         for ((k, v) in index) o.put(k, JSONArray().put(v.time).put(v.src.key).apply { if (v.google) put(1) })
-        val tmp = File(root, ".index.json.tmp")
-        tmp.writeText(o.toString())
-        tmp.renameTo(indexFile)
+        writeRecord(indexFile, o.toString())
     }
 
     /** Path inside the archive ("2019/03/IMG_1.jpg"). */
@@ -281,8 +278,8 @@ class Archive private constructor(ctx: Context) {
         if (groupsFor != root.path) {
             groupMap.clear()
             groupsFor = root.path
-            runCatching {
-                val o = JSONObject(groupsFile.readText())
+            loadRecord(groupsFile) { text ->
+                val o = JSONObject(text)
                 for (k in o.keys()) groupMap[k] = o.getString(k)
             }
         }
@@ -296,7 +293,7 @@ class Archive private constructor(ctx: Context) {
         for (n in names) groupMap[n] = group
         val o = JSONObject()
         for ((k, v) in groupMap) o.put(k, v)
-        groupsFile.writeText(o.toString())
+        writeRecord(groupsFile, o.toString())
     }
 
     // ---- favorites ----
@@ -311,8 +308,8 @@ class Archive private constructor(ctx: Context) {
         if (favsFor != root.path) {
             favs.clear()
             favsFor = root.path
-            runCatching {
-                val o = JSONArray(favoritesFile.readText())
+            loadRecord(favoritesFile) { text ->
+                val o = JSONArray(text)
                 for (i in 0 until o.length()) favs.add(o.getString(i))
             }
         }
@@ -320,9 +317,7 @@ class Archive private constructor(ctx: Context) {
     }
 
     private fun saveFavs() {
-        val tmp = File(root, ".favorites.json.tmp")
-        tmp.writeText(JSONArray(favs).toString())
-        tmp.renameTo(favoritesFile)
+        writeRecord(favoritesFile, JSONArray(favs).toString())
     }
 
     @Synchronized
@@ -348,14 +343,15 @@ class Archive private constructor(ctx: Context) {
 
     // ---- trash ----
 
-    private fun readTrash(): JSONObject =
-        runCatching { JSONObject(trashIndexFile.readText()) }.getOrElse { JSONObject() }
+    private fun readTrash(): JSONObject {
+        var o = JSONObject()
+        loadRecord(trashIndexFile) { o = JSONObject(it) }
+        return o
+    }
 
     private fun writeTrash(o: JSONObject) {
         trashDir.mkdirs()
-        val tmp = File(trashDir, ".index.tmp")
-        tmp.writeText(o.toString())
-        tmp.renameTo(trashIndexFile)
+        writeRecord(trashIndexFile, o.toString())
     }
 
     private fun trashFiles(): List<File> =

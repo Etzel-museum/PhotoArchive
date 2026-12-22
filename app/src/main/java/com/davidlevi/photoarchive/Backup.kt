@@ -37,6 +37,11 @@ class BackupConfig(ctx: Context) {
 
     val pcReady: Boolean get() = name.isNotEmpty() && host.isNotEmpty() && share.isNotEmpty() && user.isNotEmpty()
 
+    /** The network the PC was last reached on ("10.0.0.0/24"): the automatic run looks for it only there and on the hotspot / USB. */
+    var pcNet: String
+        get() = p.getString("pcNet", "") ?: ""
+        set(v) { p.edit().putString("pcNet", v).apply() }
+
     /** The backup PC's own id, to find it when its address changes (hotspot, USB cable). */
     var pcGuid: String
         get() = p.getString("pcGuid", "") ?: ""
@@ -117,8 +122,8 @@ class BackupLog(private val file: File) {
     private var dirty = 0
 
     init {
-        runCatching {
-            val o = JSONObject(file.readText())
+        loadRecord(file) { text ->
+            val o = JSONObject(text)
             for (k in o.keys()) {
                 val e = o.getJSONArray(k)
                 map[k] = e.getLong(0) to e.getString(1)
@@ -149,9 +154,7 @@ class BackupLog(private val file: File) {
         runCatching {
             val o = JSONObject()
             for ((k, v) in map) o.put(k, JSONArray().put(v.first).put(v.second))
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(o.toString())
-            tmp.renameTo(file)
+            writeRecord(file, o.toString())
         }
     }
 }

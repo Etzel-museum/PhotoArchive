@@ -57,8 +57,8 @@ class ContentIndex(private val file: File) {
         private set
 
     init {
-        runCatching {
-            val o = JSONObject(file.readText())
+        loadRecord(file) { text ->
+            val o = JSONObject(text)
             for (k in o.keys()) {
                 val e = o.getJSONArray(k)
                 map[k] = longArrayOf(e.getLong(0), e.getLong(1))
@@ -86,9 +86,7 @@ class ContentIndex(private val file: File) {
         runCatching {
             val o = JSONObject()
             for ((k, e) in map) o.put(k, JSONArray().put(e[0]).put(e[1]))
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(o.toString())
-            tmp.renameTo(file)
+            writeRecord(file, o.toString())
         }
     }
 }
