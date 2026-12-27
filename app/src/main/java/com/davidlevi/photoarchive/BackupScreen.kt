@@ -54,12 +54,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                 "מגיבוי הצ'אטים של וואטסאפ נשמרים שם ${WhatsApp.KEEP_COPIES} העותקים האחרונים.",
             pal.text
         ))
-        if (a.jobHidden) {
-            body.addView(
-                a.button("יש פעולה שרצה ברקע. הצגת ההתקדמות", pal, pal.accentFill) { if (!a.busy()) build() },
-                buttonLp()
-            )
-        }
+        a.hiddenJobCard()?.let { body.addView(it, lp(MATCH, WRAP).apply { topMargin = a.dpi(12) }) }
         pcCard()
         diskCard()
         deleteCard()

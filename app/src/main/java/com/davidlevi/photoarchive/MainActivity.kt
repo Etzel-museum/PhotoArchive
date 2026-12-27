@@ -17,11 +17,13 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
@@ -266,18 +268,27 @@ class MainActivity : Activity() {
 
     /** The window of a running job that was sent to the background; trying to start another job shows it again. */
     private var hiddenProgress: Progress? = null
-    val jobHidden: Boolean get() = hiddenProgress != null
+
+    /**
+     * A card with the live progress of the job that was sent to the background, or null if there is none.
+     * A tap opens its window. There is one card at a time, and it goes away by itself when the job ends.
+     */
+    fun hiddenJobCard(): View? = hiddenProgress?.card()
 
     /**
      * A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open.
      * With [canHide] it can be closed while the job goes on, and the app used meanwhile (the notification shows the progress).
      */
-    inner class Progress(title: String, val canStop: Boolean = true, canHide: Boolean = false) {
+    inner class Progress(private val title: String, val canStop: Boolean = true, canHide: Boolean = false) {
         val cancel = AtomicBoolean(false)
         /** Also shown in the notification ([JobService]). */
         @Volatile var background = false
         private val text = label("מתחיל…", 15f, pal.text)
         private val bar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
+        /** The same two in [card], while it is shown. */
+        private var card: View? = null
+        private var cardText: TextView? = null
+        private var cardBar: ProgressBar? = null
         private val dlg = AlertDialog.Builder(this@MainActivity)
             .setTitle(title)
             .setView(vbox().apply {
@@ -303,8 +314,40 @@ class MainActivity : Activity() {
             stack.lastOrNull()?.onShow()
         }
 
+        fun card(): View {
+            dropCard()
+            val t = label(text.text.toString(), 15f, pal.text)
+            val b = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
+            copyBar(b)
+            val c = this@MainActivity.card().apply {
+                addView(label(title, 17f, pal.text, bold = true))
+                addView(t.apply { setPadding(0, dpi(6), 0, 0) })
+                addView(b, lp(MATCH, WRAP))
+                addView(label("לחיצה כאן: עצירה או פתיחת החלון", 14f, pal.accent))
+                setOnClickListener { if (hiddenProgress === this@Progress) reopen() }
+            }
+            card = c
+            cardText = t
+            cardBar = b
+            return c
+        }
+
+        private fun copyBar(to: ProgressBar) {
+            to.isIndeterminate = bar.isIndeterminate
+            to.max = bar.max
+            to.progress = bar.progress
+        }
+
+        private fun dropCard() {
+            card?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            card = null
+            cardText = null
+            cardBar = null
+        }
+
         /** Shows the window again after [hide]. */
         fun reopen() {
+            dropCard()
             hiddenProgress = null
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             dlg.show()
@@ -320,10 +363,13 @@ class MainActivity : Activity() {
             bar.isIndeterminate = total == 0
             if (total > 0) { bar.max = total; bar.progress = done }
             text.text = if (total > 0) "$what: ${fmtCount(done)} מתוך ${fmtCount(total)}" else "$what…"
+            cardText?.text = text.text
+            cardBar?.let { copyBar(it) }
         }
 
         fun close() {
             if (hiddenProgress === this) hiddenProgress = null
+            dropCard()
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             runCatching { if (dlg.isShowing) dlg.dismiss() }
         }

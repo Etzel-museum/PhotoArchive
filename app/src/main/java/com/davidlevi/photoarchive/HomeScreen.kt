@@ -12,11 +12,14 @@ import android.widget.LinearLayout
 class HomeScreen(a: MainActivity) : Screen(a) {
     private val summary = a.label("", 16f, pal.text2)
     private val backupLine = a.label("", 16f, pal.text)
+    /** Holds the progress of a job that runs in the background. */
+    private val running = a.vbox()
     override val view: View
 
     init {
         val (v, body) = a.page("ניהול", back = false)
         view = v
+        body.addView(running, lp(MATCH, WRAP))
         body.addView(a.card().apply {
             addView(summary)
             addView(backupLine.apply { setPadding(0, a.dpi(6), 0, 0) })
@@ -44,6 +47,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
 
     override fun onShow() {
         summary.text = "טוען…"
+        running.removeAllViews()
+        a.hiddenJobCard()?.let { running.addView(it, lp(MATCH, WRAP).apply { bottomMargin = a.dpi(8) }) }
         showBackup()
         a.async({
             val items = a.archive.items()
