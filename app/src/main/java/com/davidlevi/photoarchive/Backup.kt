@@ -4,7 +4,14 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 
 private const val DAY = 86_400_000L
 
@@ -168,6 +175,7 @@ class BackupConfig(ctx: Context) {
 class BackupLog(private val file: File) {
     private val map = HashMap<String, Pair<Long, String>>()
     private var dirty = 0
+    private var savedAt = System.nanoTime()
     /** False if the archive couldn't be reached when this was read: such an empty log is never saved. */
     private val readable = file.parentFile?.isDirectory == true
 
@@ -188,7 +196,16 @@ class BackupLog(private val file: File) {
     @Synchronized
     fun put(f: File, size: Long, remote: String) {
         map[f.path] = size to remote
-        if (++dirty >= 50) save()
+        dirty++
+        saveIfDue()
+    }
+
+    /**
+     * Not after every few files: with tens of thousands of them the record is megabytes long. If the app is
+     * closed before it was saved, the next run finds those files in the backup and only compares them.
+     */
+    private fun saveIfDue() {
+        if (dirty >= 50 && System.nanoTime() - savedAt > 30_000_000_000L) save()
     }
 
     @Synchronized
@@ -199,7 +216,8 @@ class BackupLog(private val file: File) {
     fun move(from: File, to: File, size: Long) {
         val e = map.remove(from.path) ?: return
         if (e.first == size) map[to.path] = e
-        if (++dirty >= 50) save()
+        dirty++
+        saveIfDue()
     }
 
     /** Every entry: phone path, size, path in the backup. */
@@ -214,6 +232,7 @@ class BackupLog(private val file: File) {
     fun save() {
         if (!readable) return
         dirty = 0
+        savedAt = System.nanoTime()
         runCatching {
             val o = JSONObject()
             for ((k, v) in map) o.put(k, JSONArray().put(v.first).put(v.second))
@@ -465,10 +484,40 @@ object Backup {
     /** Files bigger than this wait until the others are copied. */
     private const val BIG = 200L shl 20
 
+    /** The places in the backup being written right now: two photos may want the same name. */
+    private class Claims {
+        private val lock = ReentrantLock()
+        private val released = lock.newCondition()
+        private val busy = HashSet<String>()
+
+        /** Windows sees "A.jpg" and "a.JPG" as one file. */
+        private fun key(path: String) = path.lowercase(Locale.ROOT)
+
+        /** Waits until nobody else writes [path]. */
+        fun take(path: String) = lock.withLock { while (!busy.add(key(path))) released.await() }
+        fun release(path: String) = lock.withLock {
+            busy.remove(key(path))
+            released.signalAll()
+        }
+    }
+
+    /** Runs [work] on [n] threads at once and waits for all of them. */
+    private fun together(n: Int, work: () -> Unit) {
+        if (n <= 1) { work(); return }
+        val failure = AtomicReference<Throwable?>(null)
+        val threads = List(n) { i ->
+            thread(name = "backup-$i") {
+                try { work() } catch (e: Throwable) { failure.compareAndSet(null, e) }
+            }
+        }
+        threads.forEach { it.join() }
+        failure.get()?.let { throw it }
+    }
+
     /**
-     * Copies everything not yet in the backup. Each file is read back and compared before it counts
-     * as backed up. Stops at [deadline] or when [cancelled], also in the middle of a big file (which goes
-     * on from there next time); what was done is kept.
+     * Copies everything not yet in the backup, a few files at once if the target can ([BackupTarget.parallel]).
+     * Each file is read back and compared before it counts as backed up. Stops at [deadline] or when
+     * [cancelled], also in the middle of a big file (which goes on from there next time); what was done is kept.
      */
     fun run(
         archive: Archive,
@@ -484,49 +533,81 @@ object Backup {
         val log = log(archive, kind)
         val partials = cfg.partials(kind)
         val stop = { cancelled() || System.currentTimeMillis() > deadline }
-        // Big videos last, so that one of them never keeps many photos waiting (the order is otherwise kept).
         val todo = items(archive, cfg).filter { log.remote(it.file, it.size) == null }
-            .sortedBy { if (it.first) 0 else if (it.size > BIG) 2 else 1 }
-        var bigRefused = false
-        for ((i, it) in todo.withIndex()) {
-            if (stop()) { r.left = todo.size - i; break }
-            if (i % 5 == 0) progress(i, todo.size)
-            if (!it.file.exists()) continue
+        val claims = Claims()
+        /** Nothing more is copied: stopped, the connection is lost or the target is full. */
+        val halt = AtomicBoolean(false)
+        var done = 0
+        var bigRefused = false // only for a disk, which gets one file at a time
+
+        /** Copies [it] and counts it in [r]. False if it wasn't dealt with and the whole run has to end; [room] is the free space to insist on. */
+        fun handle(it: Item, room: Long): Boolean {
+            if (!it.file.exists()) return true
             val big = t is FileTarget && it.size >= FAT32_MAX
             // Once the disk refused one huge file, don't write gigabytes again just to be refused.
-            if (big && bigRefused) { r.tooBig++; continue }
-            val res = runCatching { copyOne(t, it, safePath("$name/${it.remote}"), partials, stop) }
+            if (big && bigRefused) { r.tooBig++; return true }
+            val res = runCatching { copyOne(t, it, safePath("$name/${it.remote}"), partials, claims) { stop() || halt.get() } }
             val ok = res.getOrNull()
             val e = res.exceptionOrNull()
-            if (e is Stopped) { r.left = todo.size - i; break }
+            if (e is Stopped) return false
             if (ok != null) {
                 log.put(it.file, it.size, ok)
-                r.copied++
-                r.bytes += it.size
-                continue
+                synchronized(r) {
+                    r.copied++
+                    r.bytes += it.size
+                }
+                return true
             }
             if (e != null) {
                 // One bad file must not stop the others; a lost connection or a full target must.
-                if (!t.alive()) {
-                    r.left = todo.size - i
-                    r.stopReason = "ההעתקה נעצרה כי החיבור ל${t.label} נותק. בפעם הבאה היא תמשיך מאותה נקודה."
-                    break
+                val reason = if (!t.alive()) {
+                    "ההעתקה נעצרה כי החיבור ל${t.label} נותק. בפעם הבאה היא תמשיך מאותה נקודה."
+                } else {
+                    val free = t.free()
+                    if (free in 0 until minOf(it.size, FAT32_MAX) + room) {
+                        "ההעתקה נעצרה כי כמעט נגמר המקום הפנוי ב${t.label} (נשארו ${fmtSize(free)})."
+                    } else null
                 }
-                val free = t.free()
-                if (free in 0 until minOf(it.size, FAT32_MAX) + SPARE) {
-                    r.left = todo.size - i
-                    r.stopReason = "ההעתקה נעצרה כי כמעט נגמר המקום הפנוי ב${t.label} (נשארו ${fmtSize(free)})."
-                    break
+                if (reason != null) {
+                    synchronized(r) { if (r.stopReason == null) r.stopReason = reason }
+                    return false
                 }
             }
-            if (big) {
-                bigRefused = true
-                r.tooBig++
-            } else {
-                r.failed++
-                if (r.failedNames.size < 4) r.failedNames += it.file.name
+            synchronized(r) {
+                if (big) {
+                    bigRefused = true
+                    r.tooBig++
+                } else {
+                    r.failed++
+                    if (r.failedNames.size < 4) r.failedNames += it.file.name
+                }
+            }
+            return true
+        }
+
+        fun copyAll(list: List<Item>, workers: Int) {
+            val next = AtomicInteger(0)
+            // The others may be holding, or have just given up, that much of the free space.
+            val room = SPARE + (workers - 1) * BIG
+            together(workers) {
+                while (!halt.get()) {
+                    if (stop()) { halt.set(true); break }
+                    val item = list.getOrNull(next.getAndIncrement()) ?: break
+                    if (!handle(item, room)) { halt.set(true); break }
+                    synchronized(r) {
+                        done++
+                        if (done % 5 == 0) progress(done, todo.size)
+                    }
+                }
             }
         }
+
+        progress(0, todo.size)
+        copyAll(todo.filter { it.first }, 1)
+        copyAll(todo.filter { !it.first && it.size <= BIG }, t.parallel)
+        // Big videos last, so that one of them never keeps many photos waiting. One at a time: they hardly wait for answers.
+        copyAll(todo.filter { !it.first && it.size > BIG }, 1)
+        r.left = todo.size - done
         progress(todo.size, todo.size)
         log.save()
         if (r.stopReason != null && !t.alive()) return r
@@ -588,14 +669,19 @@ object Backup {
     }
 
     /** Puts one file in the backup; returns its path there, or null if it failed. */
-    private fun copyOne(t: BackupTarget, it: Item, path: String, partials: Partials, stop: () -> Boolean): String? {
+    private fun copyOne(t: BackupTarget, it: Item, path: String, partials: Partials, claims: Claims, stop: () -> Boolean): String? {
         t.mkdirs(path.substringBeforeLast('/'))
         var p = path
         var n = 1
         while (true) {
-            val existing = t.size(p)
-            if (existing < 0) return if (t.put(it.file, p, it.time, partials, stop)) p else null
-            if (existing == it.size && t.same(it.file, p, stop)) return p // already there (e.g. after reinstalling)
+            claims.take(p)
+            try {
+                val existing = t.size(p)
+                if (existing < 0) return if (t.put(it.file, p, it.time, partials, stop)) p else null
+                if (existing == it.size && t.same(it.file, p, stop)) return p // already there (e.g. after reinstalling)
+            } finally {
+                claims.release(p)
+            }
             // A different file with the same name: never replace it, use "name (2).jpg".
             n++
             p = numbered(path, n)

@@ -4,10 +4,12 @@ import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msdtyp.FileTime
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.msfscc.fileinformation.FileBasicInformation
+import com.hierynomus.msfscc.fileinformation.FileStandardInformation
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2CreateOptions
 import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
@@ -26,7 +28,7 @@ import java.util.concurrent.TimeUnit
 /** Thrown when copying or comparing a big file is stopped in the middle (by the user or the time limit). */
 class Stopped : Exception("נעצר")
 
-/** An unfinished copy in the backup, open for writing and for reading back. Opening it keeps what it already holds. */
+/** An unfinished copy in the backup, open for writing and for reading back. */
 interface PartFile : Closeable {
     /** Writes the first [n] bytes of [buf] at [at]. */
     fun write(at: Long, buf: ByteArray, n: Int)
@@ -34,6 +36,9 @@ interface PartFile : Closeable {
     fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int
     /** Puts everything written so far on the disk itself, so a power cut there can't undo it. */
     fun flush()
+    fun size(): Long
+    /** The copy is whole: gives it its [time] and its real name. False if that name is taken. */
+    fun finish(to: String, time: Long): Boolean
 }
 
 /** How much of each big file already arrived and was checked, so that its copy goes on from there next time. */
@@ -51,27 +56,31 @@ interface Partials {
 abstract class BackupTarget : Closeable {
     abstract val label: String
 
+    /** How many files are worth copying at once. All of [put], [same], [size] and [mkdirs] may be called from several threads. */
+    open val parallel = 1
+
     /** Size of the file at [path], or -1 if there is none. */
     abstract fun size(path: String): Long
     abstract fun mkdirs(dir: String)
     /** Free space there in bytes, or -1 if it isn't known. */
     abstract fun free(): Long
-    protected abstract fun openPart(path: String): PartFile
+    /** Opens the unfinished copy, creating it if needed; [fresh] empties it, otherwise it keeps what it holds. */
+    protected abstract fun openPart(path: String, fresh: Boolean): PartFile
     protected abstract fun openRead(path: String): InputStream
     /** Renames; with [replace] = false it fails if [to] exists. */
     protected abstract fun rename(from: String, to: String, replace: Boolean): Boolean
     protected abstract fun deletePart(path: String)
-    protected abstract fun setTime(path: String, time: Long)
     protected abstract fun delete(path: String)
     /** Removes the folder only if it is empty. */
     protected abstract fun removeEmptyDir(path: String)
 
     /** A small file known to be there ([Backup.checkOwner] sets it), for [alive]. */
     var probe = ""
-    protected var dead = false
+    @Volatile protected var dead = false
         private set
 
     /** Whether the target still answers. Once it doesn't, it isn't asked again (each try takes half a minute). */
+    @Synchronized
     fun alive(): Boolean {
         if (!dead && probe.isNotEmpty() && runCatching { size(probe) }.getOrDefault(-1L) < 0) dead = true
         return !dead
@@ -93,8 +102,12 @@ abstract class BackupTarget : Closeable {
         if (isChatPath(path)) runCatching { removeEmptyDir(path) }
     }
 
-    private val mine by lazy { ByteArray(BLOCK) }
-    private val theirs by lazy { ByteArray(BLOCK) }
+    /** Two blocks for comparing, for each thread that copies. */
+    private val blocks = object : ThreadLocal<Array<ByteArray>>() {
+        override fun initialValue(): Array<ByteArray> = arrayOf(ByteArray(BLOCK), ByteArray(BLOCK))
+    }
+    private val mine: ByteArray get() = blocks.get()!![0]
+    private val theirs: ByteArray get() = blocks.get()!![1]
 
     /**
      * Copies [src] to [path] under a temporary name, and only then gives it its real name. Works in steps
@@ -107,13 +120,11 @@ abstract class BackupTarget : Closeable {
         val len = src.length()
         val modified = src.lastModified()
         val id = "$len:$modified:"
-        val there = size(tmp)
         var at = partials.get(path)?.takeIf { it.startsWith(id) }?.substring(id.length)?.toLongOrNull() ?: 0L
-        if (at < 0 || at > there || at > len) at = 0L
-        if (at == 0L && there >= 0) deletePart(tmp)
+        if (at < 0 || at > len || (at > 0 && size(tmp) < at)) at = 0L
         try {
             var same = true
-            openPart(tmp).use { p ->
+            openPart(tmp, fresh = at == 0L).use { p ->
                 RandomAccessFile(src, "r").use { s ->
                     while (same && at < len) {
                         if (stop()) throw Stopped()
@@ -123,10 +134,11 @@ abstract class BackupTarget : Closeable {
                         if (same && at < len) partials.set(path, id + at)
                     }
                 }
+                // The whole file and nothing after it, and it didn't change while it was copied.
+                same = same && p.size() == len && src.length() == len && src.lastModified() == modified &&
+                    p.finish(path, time)
             }
-            // The whole file and nothing after it, and it didn't change while it was copied.
-            same = same && size(tmp) == len && src.length() == len && src.lastModified() == modified
-            if (!same || !rename(tmp, path, false)) {
+            if (!same) {
                 partials.set(path, null)
                 deletePart(tmp)
                 return false
@@ -143,7 +155,6 @@ abstract class BackupTarget : Closeable {
             throw e
         }
         partials.set(path, null)
-        runCatching { setTime(path, time) }
         return true
     }
 
@@ -217,9 +228,8 @@ abstract class BackupTarget : Closeable {
     /** For the backup's own small files only (.owner, .meta/…): replaces what was there. */
     fun writeText(path: String, text: String) {
         val tmp = "$path.part"
-        if (size(tmp) >= 0) deletePart(tmp)
         val b = text.toByteArray(Charsets.UTF_8)
-        openPart(tmp).use { p ->
+        openPart(tmp, fresh = true).use { p ->
             p.write(0, b, b.size)
             p.flush()
         }
@@ -238,8 +248,9 @@ class FileTarget(private val base: File, override val label: String) : BackupTar
     override fun size(path: String): Long = f(path).let { if (it.isFile) it.length() else -1 }
     override fun mkdirs(dir: String) { f(dir).mkdirs() }
     override fun free(): Long = base.usableSpace
-    override fun openPart(path: String): PartFile {
+    override fun openPart(path: String, fresh: Boolean): PartFile {
         val r = RandomAccessFile(f(path), "rw")
+        if (fresh) r.setLength(0)
         return object : PartFile {
             override fun write(at: Long, buf: ByteArray, n: Int) {
                 r.seek(at)
@@ -250,6 +261,13 @@ class FileTarget(private val base: File, override val label: String) : BackupTar
                 return r.read(buf, off, n)
             }
             override fun flush() = r.fd.sync()
+            override fun size(): Long = r.length()
+            override fun finish(to: String, time: Long): Boolean {
+                r.close()
+                if (!rename(path, to, false)) return false
+                f(to).setLastModified(time)
+                return true
+            }
             override fun close() = r.close()
         }
     }
@@ -260,7 +278,6 @@ class FileTarget(private val base: File, override val label: String) : BackupTar
         return f(from).renameTo(t)
     }
     override fun deletePart(path: String) { if (path.endsWith(".part")) f(path).delete() }
-    override fun setTime(path: String, time: Long) { f(path).setLastModified(time) }
     override fun delete(path: String) { f(path).delete() }
     override fun removeEmptyDir(path: String) { f(path).delete() } // fails on a folder that isn't empty
     override fun close() {}
@@ -280,6 +297,12 @@ class SmbTarget private constructor(
     val address: String,
     val serverGuid: String
 ) : BackupTarget() {
+    /**
+     * Most of the time a small file takes is waiting for the PC's answers, so a few go at once over the one
+     * connection. More than this gains little, and is hard on a weak phone or WiFi.
+     */
+    override val parallel = 4
+
     private val made = HashSet<String>()
 
     private fun p(path: String) = path.replace('/', '\\')
@@ -287,6 +310,7 @@ class SmbTarget private constructor(
     override fun size(path: String): Long =
         if (!share.fileExists(p(path))) -1 else share.getFileInformation(p(path)).standardInformation.endOfFile
 
+    @Synchronized
     override fun mkdirs(dir: String) {
         var cur = ""
         for (part in dir.split('/').filter { it.isNotEmpty() }) {
@@ -299,10 +323,13 @@ class SmbTarget private constructor(
 
     override fun free(): Long = runCatching { share.shareInformation.callerFreeSpace }.getOrDefault(-1L)
 
-    override fun openPart(path: String): PartFile {
+    override fun openPart(path: String, fresh: Boolean): PartFile {
         val file = share.openFile(
-            p(path), EnumSet.of(AccessMask.GENERIC_READ, AccessMask.GENERIC_WRITE), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN_IF, EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+            // DELETE is what Windows asks for renaming.
+            p(path), EnumSet.of(AccessMask.GENERIC_READ, AccessMask.GENERIC_WRITE, AccessMask.DELETE),
+            EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL), SMB2ShareAccess.ALL,
+            if (fresh) SMB2CreateDisposition.FILE_OVERWRITE_IF else SMB2CreateDisposition.FILE_OPEN_IF,
+            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
         )
         return object : PartFile {
             override fun write(at: Long, buf: ByteArray, n: Int) {
@@ -310,6 +337,21 @@ class SmbTarget private constructor(
             }
             override fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int = file.read(buf, at, off, n)
             override fun flush() = file.flush()
+            override fun size(): Long = file.getFileInformation(FileStandardInformation::class.java).endOfFile
+            override fun finish(to: String, time: Long): Boolean {
+                val t = FileTime.ofEpochMillis(time)
+                try {
+                    file.setFileInformation(FileBasicInformation(t, t, t, t, 0L))
+                } catch (e: SMBApiException) {
+                    // Only the date shown on the PC; the copy itself is fine.
+                }
+                return try {
+                    file.rename(p(to), false) // refused by Windows if there is such a file
+                    true
+                } catch (e: SMBApiException) {
+                    false
+                }
+            }
             override fun close() = file.close()
         }
     }
@@ -338,14 +380,6 @@ class SmbTarget private constructor(
 
     override fun deletePart(path: String) {
         if (path.endsWith(".part")) runCatching { share.rm(p(path)) }
-    }
-
-    override fun setTime(path: String, time: Long) {
-        val t = FileTime.ofEpochMillis(time)
-        share.openFile(
-            p(path), EnumSet.of(AccessMask.FILE_WRITE_ATTRIBUTES), null,
-            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
-        ).use { it.setFileInformation(FileBasicInformation(t, t, t, t, 0L)) }
     }
 
     override fun delete(path: String) { share.rm(p(path)) }
