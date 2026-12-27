@@ -494,10 +494,18 @@ object Backup {
         private fun key(path: String) = path.lowercase(Locale.ROOT)
 
         /** Waits until nobody else writes [path]. */
-        fun take(path: String) = lock.withLock { while (!busy.add(key(path))) released.await() }
-        fun release(path: String) = lock.withLock {
-            busy.remove(key(path))
-            released.signalAll()
+        fun take(path: String) {
+            lock.withLock {
+                while (!busy.add(key(path))) released.await()
+                Unit
+            }
+        }
+
+        fun release(path: String) {
+            lock.withLock {
+                busy.remove(key(path))
+                released.signalAll()
+            }
         }
     }
 
@@ -569,20 +577,22 @@ object Backup {
                     } else null
                 }
                 if (reason != null) {
-                    synchronized(r) { if (r.stopReason == null) r.stopReason = reason }
-                    return false
+                    synchronized(r) {
+                        r.stopReason = r.stopReason ?: reason
+                        return false
+                    }
                 }
+            }
+            if (big) {
+                bigRefused = true
+                r.tooBig++
+                return true
             }
             synchronized(r) {
-                if (big) {
-                    bigRefused = true
-                    r.tooBig++
-                } else {
-                    r.failed++
-                    if (r.failedNames.size < 4) r.failedNames += it.file.name
-                }
+                r.failed++
+                if (r.failedNames.size < 4) r.failedNames.add(it.file.name)
+                return true
             }
-            return true
         }
 
         fun copyAll(list: List<Item>, workers: Int) {
@@ -596,7 +606,7 @@ object Backup {
                     if (!handle(item, room)) { halt.set(true); break }
                     synchronized(r) {
                         done++
-                        if (done % 5 == 0) progress(done, todo.size)
+                        if (done % 5 == 0) progress(done, todo.size) else Unit
                     }
                 }
             }

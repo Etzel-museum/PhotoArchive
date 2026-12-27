@@ -43,7 +43,7 @@ jobs:
         run: |
           if ! gradle assembleRelease --no-daemon 2>&1 | tee build.log; then
             # Compiler errors as annotations, readable without opening the log.
-            grep -E "^e: |error:|^> |Duplicate class" build.log | head -10 | sed "s/^/::error::/"
+            { grep -E "^e: |error:|Duplicate class" build.log; grep -E "^> " build.log | grep -v "^> Task"; } | head -10 | sed "s/^/::error::/"
             exit 1
           fi
 
