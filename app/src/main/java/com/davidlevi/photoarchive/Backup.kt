@@ -131,6 +131,10 @@ class BackupConfig(ctx: Context) {
         get() = p.getStringSet("collectFolders", emptySet()) ?: emptySet()
         set(v) { p.edit().putStringSet("collectFolders", v).apply() }
 
+    /** Sort new photos by content by itself, while charging. */
+    var autoSort: Boolean
+        get() = p.getBoolean("autoSort", true)
+        set(v) { p.edit().putBoolean("autoSort", v).apply() }
     /** Copy WhatsApp's photos/videos into the archive by itself: 0 off, 1 chosen groups, 2 all. */
     var waCopyMode: Int
         get() = p.getInt("waCopyMode", 0)

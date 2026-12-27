@@ -37,22 +37,25 @@ interface Library {
 class ArchiveLibrary(private val a: MainActivity) : Library {
     override val title = tr("תמונות", "Photos")
     override val sources = listOf(Src.CAMERA, Src.SCREENSHOT, Src.WHATSAPP, Src.OTHER)
-    override fun load(fresh: Boolean): List<MediaItem> {
-        val wa = WhatsApp.installs().flatMap { WhatsApp.mediaItems(it, a.archive, Src.WHATSAPP, fresh) }
-        val own = a.archive.items(fresh)
-        if (wa.isNotEmpty()) {
-            val log = WhatsApp.copyLog(a.archive)
-            val byRel = own.associateBy { a.archive.rel(it.file) }
-            for (m in wa) {
-                val copy = log.remote(m.file, m.size)?.let { byRel[it] } ?: continue
-                // The same size too: the name may since have gone to another photo.
-                if (copy.size != m.size) continue
-                m.copied = true
-                copy.twins += m
-            }
+    override fun load(fresh: Boolean): List<MediaItem> = allMedia(a.archive, fresh)
+}
+
+/** The archive's photos/videos and WhatsApp's, newest first, each WhatsApp file joined to its copy in the archive. */
+fun allMedia(archive: Archive, fresh: Boolean = false): List<MediaItem> {
+    val wa = WhatsApp.installs().flatMap { WhatsApp.mediaItems(it, archive, Src.WHATSAPP, fresh) }
+    val own = archive.items(fresh)
+    if (wa.isNotEmpty()) {
+        val log = WhatsApp.copyLog(archive)
+        val byRel = own.associateBy { archive.rel(it.file) }
+        for (m in wa) {
+            val copy = log.remote(m.file, m.size)?.let { byRel[it] } ?: continue
+            // The same size too: the name may since have gone to another photo.
+            if (copy.size != m.size) continue
+            m.copied = true
+            copy.twins += m
         }
-        return (own + wa).sortedByDescending { it.time }
     }
+    return (own + wa).sortedByDescending { it.time }
 }
 
 /** The photos and videos marked with a heart. */
@@ -335,7 +338,10 @@ class GalleryScreen(
         setChip(moreChip, tr("סינון", "Filters") + if (more == 0) "" else " ($more)", more > 0)
         clearChip.text = tr("ניקוי ✕", "Clear ✕")
         clearChip.visibility = if (more > 0 || year != null || kind != 0) View.VISIBLE else View.GONE
-        subtitle.text = "${nItems(shown.size)} · ${fmtSize(shown.sumOf { it.size })}"
+        // A content filter over photos that aren't sorted yet would look like there are hardly any.
+        val unsorted = if (kind == 0 || kind == -2) 0 else unsorted()
+        subtitle.text = "${nItems(shown.size)} · ${fmtSize(shown.sumOf { it.size })}" +
+            if (unsorted == 0) "" else "\n" + tr("${nItems(unsorted)} עוד לא מוינו", "${nItems(unsorted)} not sorted yet")
 
         empty.text = if (all.isEmpty()) lib.emptyText
         else tr("אין תוצאות", "No results")
@@ -565,6 +571,7 @@ class GalleryScreen(
             .setItems(labels.toTypedArray()) { _, i -> place = i; refilter() }.show()
     }
 
+    private fun unsorted(): Int = all.count { !it.copied && it.kinds < 0 }
     /** Content filter; the last choice opens the analysis, which is also offered while nothing was analysed. */
     private fun pickKind() {
         val base = all.filter { matches(it, checkKind = false) }
@@ -576,7 +583,10 @@ class GalleryScreen(
             return
         }
         val labels = Kind.CHOICES.map { (label, k) -> "$label (${fmtCount(base.count { Kind.matches(it.kinds, k) })})" } +
-            tr("מיון תמונות חדשות", "Sort new photos")
+            unsorted().let { n ->
+                if (n == 0) tr("הגדרות המיון", "Sorting settings")
+                else tr("למיין עוד ${nItems(n)}", "Sort ${nItems(n)} more")
+            }
         AlertDialog.Builder(a).setTitle(tr("תוכן", "Content"))
             .setItems(labels.toTypedArray()) { _, i ->
                 if (i == Kind.CHOICES.size) a.push(ContentScreen(a)) else { kind = Kind.CHOICES[i].second; refilter() }

@@ -30,6 +30,8 @@ class AutoWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             Jobs.current.set(null)
         }
         runCatching { AutoWork.remindIfLate(ctx) }
+        // On its own, in many short runs: the first time takes hours.
+        if (BackupConfig(ctx).autoSort) runCatching { SortWorker.next(ctx, 1) }
         return Result.success()
     }
 }
@@ -45,7 +47,7 @@ object AutoWork {
         val pc = cfg.pcReady && cfg.auto
         val wm = WorkManager.getInstance(ctx)
         // Also runs just for the reminder, when there is a backup that can get late.
-        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0 && !cfg.waChatAuto && !cfg.backupSet) {
+        if (!pc && !cfg.autoCollect && cfg.waCopyMode == 0 && !cfg.waChatAuto && !cfg.autoSort && !cfg.backupSet) {
             wm.cancelUniqueWork(NAME)
             return
         }
