@@ -5,11 +5,11 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Remembers each folder's media files and reuses the list while the folder's modification time is
+ * Remembers each folder's media files (or the ones [keep] chooses) and reuses the list while the folder's modification time is
  * unchanged (adding, removing or renaming a file changes it). Only for showing and counting:
  * anything that deletes files or reports "all there" must read the disk with fresh = true.
  */
-class DirCache(private val file: File) {
+class DirCache(private val file: File, private val keep: (File) -> Boolean = { Media.isMedia(it) }) {
     class Info(val file: File, val size: Long, val mtime: Long)
 
     private class Dir(val mtime: Long, val files: List<Info>, val subdirs: List<String>)
@@ -18,7 +18,7 @@ class DirCache(private val file: File) {
     private var loaded = false
     private var changed = false
 
-    /** Media files under [roots], recursively (hidden folders skipped). [fresh] re-reads every folder. */
+    /** The files under [roots], recursively (hidden folders skipped). [fresh] re-reads every folder. */
     @Synchronized
     fun list(roots: List<File>, fresh: Boolean = false): List<Info> {
         load()
@@ -53,7 +53,7 @@ class DirCache(private val file: File) {
             val stamp = if (System.currentTimeMillis() - m < 5_000) -1L else m
             d = Dir(
                 stamp,
-                kids.filter { it.isFile && Media.isMedia(it) }.map { Info(it, it.length(), it.lastModified()) },
+                kids.filter { it.isFile && keep(it) }.map { Info(it, it.length(), it.lastModified()) },
                 kids.filter { it.isDirectory && !it.name.startsWith(".") }.map { it.name }
             )
             dirs[dir.path] = d

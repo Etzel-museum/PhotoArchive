@@ -11,8 +11,8 @@ android {
         applicationId = "com.davidlevi.photoarchive"
         minSdk = 29
         targetSdk = 34
-        versionCode = 21
-        versionName = "0.6.0"
+        versionCode = 22
+        versionName = "0.6.1"
     }
 
     // The recognition models ship native code for each processor: one small APK per ARM type for the

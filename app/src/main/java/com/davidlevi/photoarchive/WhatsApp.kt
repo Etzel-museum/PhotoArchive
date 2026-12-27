@@ -148,6 +148,17 @@ object WhatsApp {
         return out
     }
 
+    /** The folders of voice messages and audio, where every file counts, whatever its type. */
+    private fun isSound(f: File) = " Voice Notes/" in f.path || " Audio/" in f.path
+    /** A voice message, audio file or document: what [mediaItems] doesn't list. */
+    fun isOtherFile(f: File): Boolean = !f.name.startsWith(".") && (isSound(f) || !Media.isMedia(f))
+    /** WhatsApp's voice messages, audio and documents where they are. Only for the backup: they aren't shown, copied to the archive or deleted. */
+    fun otherFiles(w: WaApp, archive: Archive, fresh: Boolean): List<DirCache.Info> {
+        val dirs = File(w.root, "Media").listFiles()?.filter {
+            it.isDirectory && (it.name.endsWith("Voice Notes") || it.name.endsWith("Audio") || it.name.endsWith("Documents"))
+        } ?: emptyList()
+        return archive.waFilesCache.list(dirs, fresh).filter { it.size > 0 }
+    }
     /** Space always left free on the phone when copying into the archive. */
     private const val RESERVE = 500L * 1024 * 1024
 

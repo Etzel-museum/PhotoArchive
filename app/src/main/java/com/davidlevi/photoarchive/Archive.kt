@@ -17,6 +17,8 @@ class Archive private constructor(ctx: Context) {
 
     /** Folder lists for fast opening; shared with WhatsApp's folders. Kept in the app's own storage. */
     val dirCache = DirCache(File(ctx.filesDir, "dir-cache.json"))
+    /** The same for WhatsApp's files that aren't photos/videos. */
+    val waFilesCache = DirCache(File(ctx.filesDir, "wa-files-cache.json")) { WhatsApp.isOtherFile(it) }
 
     private var contentIndex: ContentIndex? = null
     private var contentFor: String? = null

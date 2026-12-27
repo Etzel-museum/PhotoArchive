@@ -124,7 +124,8 @@ class BackupScreen(a: MainActivity) : Screen(a) {
             tr("כולל צילומי מסך, גם לפני ההעברה לארכיון", "Including screenshots, also before moving to the archive"), cfg.includeGallery
         ) { cfg.includeGallery = it; build() })
         c.addRow(a, SwitchRow(
-            a, tr("מדיה מוואטסאפ", "WhatsApp media"), tr("תמונות וסרטונים", "Photos and videos"), cfg.includeWa
+            a, tr("קבצים מוואטסאפ", "WhatsApp files"),
+            tr("תמונות, סרטונים, הודעות קוליות ומסמכים", "Photos, videos, voice messages and documents"), cfg.includeWa
         ) { cfg.includeWa = it; build() })
     }
 

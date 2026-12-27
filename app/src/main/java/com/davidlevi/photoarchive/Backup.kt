@@ -484,7 +484,7 @@ object Backup {
 
     /**
      * Everything to back up: the chat-backup copies, photos still in the phone's gallery, the archive,
-     * WhatsApp's photos/videos. A gallery photo goes where its archived copy will be, so collecting it
+     * WhatsApp's photos/videos, voice messages and documents. A gallery photo goes where its archived copy will be, so collecting it
      * later copies nothing again. A WhatsApp file that has its copy in the archive is backed up only once, as that copy;
      * [withCopied] lists it too (for deleting from the phone). [fresh] = false is faster, for showing a number only.
      */
@@ -516,6 +516,10 @@ object Backup {
                 if (if (copied) withCopied else cfg.includeWa) {
                     out += Item(m.file, m.size, m) { m.time to "וואטסאפ/${w.folder}/" + m.file.path.removePrefix(media.path + "/") }
                 }
+            }
+            // Without a MediaItem, so [autoDelete] never touches them.
+            if (cfg.includeWa) for (i in WhatsApp.otherFiles(w, archive, fresh)) {
+                out += Item(i.file, i.size, null) { i.mtime to "וואטסאפ/${w.folder}/" + i.file.path.removePrefix(media.path + "/") }
             }
         }
         return out
