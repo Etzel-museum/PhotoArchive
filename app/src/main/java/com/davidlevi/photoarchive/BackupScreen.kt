@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import java.io.File
 
 /** Backup to the home PC (automatic) and to a disk plugged into the phone; deleting what is backed up. */
@@ -147,12 +148,22 @@ class BackupScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun pickVerify() {
-        AlertDialog.Builder(a).setTitle("בדיקת הגיבוי במחשב")
-            .setItems(arrayOf(
-                "בדיקה מהירה: שכל קובץ נמצא שם, בגודל הנכון",
-                "בדיקה מלאה: לקרוא כל קובץ מהמחשב ולהשוות לטלפון (לוקח זמן, רץ ברקע, ואפשר לעצור ולהמשיך)"
-            )) { _, i -> verifyPc(deep = i == 1) }
-            .setNegativeButton("ביטול", null).show()
+        // Real buttons: as a plain list, the two choices looked like an explanation with nothing to press but "cancel".
+        val box = a.vbox().apply { setPadding(a.dpi(24), a.dpi(4), a.dpi(24), a.dpi(8)) }
+        val dlg = AlertDialog.Builder(a).setTitle("בדיקת הגיבוי במחשב")
+            .setView(ScrollView(a).apply { addView(box) })
+            .setNegativeButton("ביטול", null).create()
+        fun choice(name: String, about: String, fill: Int?, deep: Boolean) {
+            box.addView(text(about, pal.text))
+            box.addView(a.button(name, pal, fill) { dlg.dismiss(); verifyPc(deep) }, buttonLp().apply { bottomMargin = a.dpi(12) })
+        }
+        choice(
+            "התחלת בדיקה מלאה",
+            "קוראת כל קובץ מהמחשב ומשווה אותו לטלפון. לוקחת זמן, אבל יכולה לרוץ ברקע. אם עוצרים אותה, היא ממשיכה בפעם הבאה מאותה נקודה.",
+            pal.accentFill, deep = true
+        )
+        choice("התחלת בדיקה מהירה", "בודקת רק שכל קובץ נמצא במחשב, ובגודל הנכון.", null, deep = false)
+        dlg.show()
     }
 
     /** Asks the PC about every file marked as backed up; what's missing or damaged there is copied again next time. */
