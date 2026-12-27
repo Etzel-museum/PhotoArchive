@@ -178,7 +178,11 @@ class MainActivity : Activity() {
     }
 
     fun pop() {
-        if (stack.size <= 1) { finish(); return }
+        if (stack.size <= 1) {
+            // While a job runs the app only steps aside, so that its progress and summary are there on return.
+            if (Jobs.current.get() == null || !moveTaskToBack(true)) finish()
+            return
+        }
         stack.removeAt(stack.size - 1).onHide()
         display(stack[stack.size - 1])
         refreshTheme()
@@ -222,6 +226,7 @@ class MainActivity : Activity() {
     /** True (after telling the user) if another heavy job is running; check before showing its dialog. */
     fun busy(): Boolean {
         val j = Jobs.current.get() ?: return false
+        hiddenProgress?.let { it.reopen(); return true }
         toast("כבר מתבצעת פעולה: $j. אפשר לנסות שוב כשהיא תסתיים.")
         return true
     }
@@ -259,8 +264,15 @@ class MainActivity : Activity() {
         return true
     }
 
-    /** A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open. */
-    inner class Progress(title: String, val canStop: Boolean = true) {
+    /** The window of a running job that was sent to the background; trying to start another job shows it again. */
+    private var hiddenProgress: Progress? = null
+    val jobHidden: Boolean get() = hiddenProgress != null
+
+    /**
+     * A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open.
+     * With [canHide] it can be closed while the job goes on, and the app used meanwhile (the notification shows the progress).
+     */
+    inner class Progress(title: String, val canStop: Boolean = true, canHide: Boolean = false) {
         val cancel = AtomicBoolean(false)
         /** Also shown in the notification ([JobService]). */
         @Volatile var background = false
@@ -274,11 +286,28 @@ class MainActivity : Activity() {
                 addView(bar, lp(MATCH, WRAP))
             })
             .setCancelable(false)
-            .apply { if (canStop) setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר…") } }
+            .apply {
+                if (canStop) setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר…") }
+                if (canHide) setPositiveButton("המשך ברקע") { _, _ -> hide() }
+            }
             .show()
 
         init {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        private fun hide() {
+            hiddenProgress = this
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            toast("ממשיך ברקע. אפשר לצאת מהאפליקציה ולכבות את המסך.")
+            stack.lastOrNull()?.onShow()
+        }
+
+        /** Shows the window again after [hide]. */
+        fun reopen() {
+            hiddenProgress = null
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            dlg.show()
         }
 
         /** From any thread. [total] 0 = length unknown. */
@@ -294,6 +323,7 @@ class MainActivity : Activity() {
         }
 
         fun close() {
+            if (hiddenProgress === this) hiddenProgress = null
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             runCatching { if (dlg.isShowing) dlg.dismiss() }
         }

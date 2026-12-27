@@ -3,7 +3,9 @@ package com.davidlevi.photoarchive
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -112,6 +114,11 @@ class BackupConfig(ctx: Context) {
         set(v) { p.edit().putLong("lastAuto", v).apply() }
     /** A backup outside the phone is in use (a PC was set up, or a disk was backed up to). */
     val backupSet: Boolean get() = pcReady || lastDisk > 0
+    /** What the last full check of the PC's files found, with its date; kept in case its window was never seen. */
+    var lastCheck: String?
+        get() = p.getString("lastCheck", null)
+        set(v) { p.edit().putString("lastCheck", v).apply() }
+
     var lastError: String?
         get() = p.getString("lastError", null)
         set(v) { p.edit().putString("lastError", v).apply() }
@@ -288,20 +295,70 @@ object Backup {
         return key
     }
 
-    /** What [verify] found. [damaged]: there, but not the same as the phone's file. */
+    /** What [verify] found. [damaged]: there, but not the same as the phone's file, or can't be read. */
     class Check {
         var missing = 0
         /** Not in the backup, and not on the phone any more either. */
         var lost = 0
         var damaged = 0
-        /** Compared byte for byte (the phone still has them). */
+        /** Compared byte for byte (the phone still has them), and the same. */
         var compared = 0
+        /** Compared before this check was stopped the last time, and not again now. */
+        var resumed = 0
+        /** The phone doesn't have them any more (or has changed them): only found to be there, with the right size. */
+        var sizeOnly = 0
+        /** Ended before it went over everything. */
+        var stopped = false
+    }
+
+    /**
+     * The files a full check already compared and found the same, so that one that was stopped, or lost its
+     * connection, goes on from there. Forgotten when a check gets to its end, or after a few days.
+     */
+    private class Passed(private val file: File) {
+        private val seen = HashSet<String>()
+        private var out: BufferedWriter? = null
+        private var unsaved = 0
+
+        init {
+            val lines = runCatching { if (file.isFile) file.readLines() else emptyList() }.getOrDefault(emptyList())
+            val started = lines.firstOrNull()?.toLongOrNull() ?: 0L
+            val goOn = System.currentTimeMillis() - started in 0L..3 * DAY
+            if (goOn) for (i in 1 until lines.size) seen.add(lines[i])
+            // Can't be written: the check itself is just as good, it only can't go on later.
+            out = runCatching {
+                FileOutputStream(file, goOn).bufferedWriter().also { if (!goOn) it.write("${System.currentTimeMillis()}\n") else it.write("\n") }
+            }.getOrNull()
+        }
+
+        private fun line(e: Triple<String, Long, String>) = "${e.second}\t${e.third}\t${e.first}"
+
+        fun has(e: Triple<String, Long, String>): Boolean = line(e) in seen
+
+        @Synchronized
+        fun add(e: Triple<String, Long, String>) {
+            val s = line(e)
+            if ('\n' in s || '\r' in s) return
+            runCatching {
+                out?.write(s + "\n")
+                if (++unsaved >= 200) {
+                    unsaved = 0
+                    out?.flush()
+                }
+            }
+        }
+
+        fun close(finished: Boolean) {
+            runCatching { out?.close() }
+            if (finished) file.delete()
+        }
     }
 
     /**
      * Checks that every file the log says is in the backup is really there, with the same size – and with
      * [deep], for files the phone still has, that every byte is the same. Forgets the ones that aren't
-     * (deleted on the PC, say), so the next backup copies them again.
+     * (deleted on the PC, say), so the next backup copies them again. A few files at once if the target can;
+     * a deep check that was stopped goes on from where it was.
      */
     fun verify(
         archive: Archive, key: String, t: BackupTarget, deep: Boolean,
@@ -310,35 +367,74 @@ object Backup {
         val log = log(archive, key)
         val all = log.entries()
         val r = Check()
-        try {
-            for ((i, e) in all.withIndex()) {
-                if (cancelled()) break
-                if (deep || i % 20 == 0) progress(i, all.size)
-                val (path, size, remote) = e
-                val f = File(path)
-                if (t.size(remote) != size) {
-                    log.forget(f)
-                    if (f.exists()) r.missing++ else r.lost++
-                } else if (deep && f.length() == size) {
-                    val same = try {
-                        t.same(f, remote, cancelled)
-                    } catch (x: Stopped) {
-                        throw x
-                    } catch (x: Exception) {
-                        if (!t.alive()) error("החיבור ל${t.label} נותק באמצע הבדיקה.")
-                        false
+        val passed = if (deep) Passed(File(archive.root, ".verify-$key.txt")) else null
+        val todo = if (passed == null) all else all.filter { !passed.has(it) }
+        r.resumed = all.size - todo.size
+        val halt = AtomicBoolean(false)
+        var done = r.resumed
+
+        /** Checks one file and counts it in [r]. */
+        fun check(e: Triple<String, Long, String>) {
+            val (path, size, remote) = e
+            val f = File(path)
+            var whole = deep && f.length() == size
+            fun compare(src: File?): Found = try {
+                t.compare(src, remote, size) { cancelled() || halt.get() }
+            } catch (x: Stopped) {
+                throw x
+            } catch (x: Exception) {
+                if (!t.alive()) error("החיבור ל${t.label} נותק באמצע הבדיקה." + (if (deep) " בפעם הבאה היא תמשיך מאותה נקודה." else ""))
+                Found.DIFFERENT // it is there, but can't be read
+            }
+            var found = compare(if (whole) f else null)
+            if (found == Found.DIFFERENT && whole && f.length() != size) {
+                // Deleted or moved on the phone while it was being compared: nothing is wrong with the backup.
+                whole = false
+                found = compare(null)
+            }
+            if (found == Found.SAME) {
+                if (whole) passed?.add(e)
+            } else {
+                log.forget(f)
+            }
+            synchronized(r) {
+                when {
+                    found == Found.MISSING -> if (f.exists()) r.missing++ else r.lost++
+                    found == Found.DIFFERENT -> r.damaged++
+                    whole -> r.compared++
+                    else -> r.sizeOnly++
+                }
+                done++
+                if (done % 10 == 0) progress(done, all.size)
+                return
+            }
+        }
+
+        fun checkAll(list: List<Triple<String, Long, String>>, workers: Int) {
+            val next = AtomicInteger(0)
+            together(workers) {
+                try {
+                    while (!halt.get()) {
+                        if (cancelled()) { halt.set(true); break }
+                        check(list.getOrNull(next.getAndIncrement()) ?: break)
                     }
-                    r.compared++
-                    if (!same) {
-                        log.forget(f)
-                        r.damaged++
-                    }
+                } catch (e: Stopped) {
+                    halt.set(true)
+                } catch (e: Throwable) {
+                    halt.set(true) // the other threads stop too
+                    throw e
                 }
             }
-            progress(all.size, all.size)
-        } catch (e: Stopped) {
-            // Stopped in the middle of a big file.
+        }
+
+        try {
+            progress(done, all.size)
+            checkAll(todo.filter { it.second <= BIG }, t.parallel)
+            checkAll(todo.filter { it.second > BIG }, 1)
+            r.stopped = done < all.size
+            if (!r.stopped) progress(all.size, all.size)
         } finally {
+            passed?.close(finished = done >= all.size)
             log.save()
         }
         return r

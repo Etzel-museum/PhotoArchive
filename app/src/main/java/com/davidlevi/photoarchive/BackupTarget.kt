@@ -1,5 +1,6 @@
 package com.davidlevi.photoarchive
 
+import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msdtyp.FileTime
 import com.hierynomus.msfscc.FileAttributes
@@ -41,6 +42,16 @@ interface PartFile : Closeable {
     fun finish(to: String, time: Long): Boolean
 }
 
+/** A finished file in the backup, open for reading back. */
+interface ReadBack : Closeable {
+    fun size(): Long
+    /** Reads up to [n] bytes from [at] into [buf], from [off]; -1 at the end of the file. */
+    fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int
+}
+
+/** What [BackupTarget.compare] found. [MISSING]: no such file there, or of another size. */
+enum class Found { MISSING, DIFFERENT, SAME }
+
 /** How much of each big file already arrived and was checked, so that its copy goes on from there next time. */
 interface Partials {
     fun get(path: String): String?
@@ -67,6 +78,8 @@ abstract class BackupTarget : Closeable {
     /** Opens the unfinished copy, creating it if needed; [fresh] empties it, otherwise it keeps what it holds. */
     protected abstract fun openPart(path: String, fresh: Boolean): PartFile
     protected abstract fun openRead(path: String): InputStream
+    /** Opens a finished file, or null if there is none. Throws if that can't be told. */
+    protected abstract fun openBack(path: String): ReadBack?
     /** Renames; with [replace] = false it fails if [to] exists. */
     protected abstract fun rename(from: String, to: String, replace: Boolean): Boolean
     protected abstract fun deletePart(path: String)
@@ -200,22 +213,38 @@ abstract class BackupTarget : Closeable {
     }
 
     /** True if the file at [path] holds exactly [src]'s bytes (reads it back over the network). */
-    fun same(src: File, path: String, stop: () -> Boolean = { false }): Boolean {
-        if (size(path) != src.length()) return false
-        return src.inputStream().use { a ->
-            openRead(path).use { b ->
-                var same = true
-                var more = true
-                while (same && more) {
-                    if (stop()) throw Stopped()
-                    val n1 = fill(BLOCK) { off, c -> a.read(mine, off, c) }
-                    val n2 = fill(BLOCK) { off, c -> b.read(theirs, off, c) }
-                    same = n1 == n2 && equal(n1)
-                    more = n1 == BLOCK
-                }
-                same
-            }
+    fun same(src: File, path: String, stop: () -> Boolean = { false }): Boolean =
+        compare(src, path, src.length(), stop) == Found.SAME
+
+    /**
+     * Whether the file at [path] is there with [len] bytes and – unless [src] is null – holds exactly [src]'s
+     * bytes, all of them read back. Throws [Stopped] when [stop] says so.
+     */
+    fun compare(src: File?, path: String, len: Long, stop: () -> Boolean): Found {
+        val back = openBack(path) ?: return Found.MISSING
+        val same: Boolean? = back.use { b ->
+            if (b.size() != len) null
+            else if (src == null) true
+            else src.inputStream().use { a -> sameBytes(a, b, len, stop) }
         }
+        return when (same) {
+            null -> Found.MISSING
+            true -> Found.SAME
+            false -> Found.DIFFERENT
+        }
+    }
+
+    private fun sameBytes(a: InputStream, b: ReadBack, len: Long, stop: () -> Boolean): Boolean {
+        var at = 0L
+        while (at < len) {
+            if (stop()) throw Stopped()
+            val k = minOf(BLOCK.toLong(), len - at).toInt()
+            if (fill(k) { off, c -> a.read(mine, off, c) } != k) return false
+            if (fill(k) { off, c -> b.read(at + off, theirs, off, c) } != k) return false
+            if (!equal(k)) return false
+            at += k
+        }
+        return a.read() == -1 // the phone's file ends there too
     }
 
     /**
@@ -272,6 +301,18 @@ class FileTarget(private val base: File, override val label: String) : BackupTar
         }
     }
     override fun openRead(path: String): InputStream = f(path).inputStream()
+    override fun openBack(path: String): ReadBack? {
+        if (!f(path).isFile) return null
+        val r = RandomAccessFile(f(path), "r")
+        return object : ReadBack {
+            override fun size(): Long = r.length()
+            override fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int {
+                r.seek(at)
+                return r.read(buf, off, n)
+            }
+            override fun close() = r.close()
+        }
+    }
     override fun rename(from: String, to: String, replace: Boolean): Boolean {
         val t = f(to)
         if (t.exists()) { if (!replace) return false; t.delete() }
@@ -352,6 +393,23 @@ class SmbTarget private constructor(
                     false
                 }
             }
+            override fun close() = file.close()
+        }
+    }
+
+    override fun openBack(path: String): ReadBack? {
+        val file = try {
+            share.openFile(
+                p(path), EnumSet.of(AccessMask.GENERIC_READ), null,
+                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+            )
+        } catch (e: SMBApiException) {
+            if (e.status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND || e.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND) return null
+            throw e
+        }
+        return object : ReadBack {
+            override fun size(): Long = file.getFileInformation(FileStandardInformation::class.java).endOfFile
+            override fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int = file.read(buf, at, off, n)
             override fun close() = file.close()
         }
     }

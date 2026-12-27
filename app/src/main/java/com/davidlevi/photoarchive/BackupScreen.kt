@@ -53,6 +53,12 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                 "מגיבוי הצ'אטים של וואטסאפ נשמרים שם ${WhatsApp.KEEP_COPIES} העותקים האחרונים.",
             pal.text
         ))
+        if (a.jobHidden) {
+            body.addView(
+                a.button("יש פעולה שרצה ברקע. הצגת ההתקדמות", pal, pal.accentFill) { if (!a.busy()) build() },
+                buttonLp()
+            )
+        }
         pcCard()
         diskCard()
         deleteCard()
@@ -73,6 +79,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
             if (cfg.lastPc == 0L) pal.warn else pal.text
         ))
         cfg.lastError?.let { c.addView(text("בפעם האחרונה: $it", pal.warn, 14f)) }
+        cfg.lastCheck?.let { c.addView(text("בדיקה מלאה אחרונה: $it", pal.text2, 14f)) }
         val count = text("סופר…", pal.text2, 14f)
         c.addView(count)
         if (cfg.auto && cfg.lastAuto > 0) {
@@ -115,7 +122,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
 
     private fun runPc() {
         if (a.busy()) return
-        val p = a.Progress("מגבה למחשב…")
+        val p = a.Progress("מגבה למחשב…", canHide = true)
         a.job("גיבוי למחשב", {
             p.update("מתחבר למחשב", 0, 0)
             SmbTarget.openSaved(a, cfg).use { t ->
@@ -143,7 +150,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         AlertDialog.Builder(a).setTitle("בדיקת הגיבוי במחשב")
             .setItems(arrayOf(
                 "בדיקה מהירה: שכל קובץ נמצא שם, בגודל הנכון",
-                "בדיקה מלאה: לקרוא כל קובץ מהמחשב ולהשוות לטלפון (לוקח בערך כמו גיבוי ראשון)"
+                "בדיקה מלאה: לקרוא כל קובץ מהמחשב ולהשוות לטלפון (לוקח זמן, רץ ברקע, ואפשר לעצור ולהמשיך)"
             )) { _, i -> verifyPc(deep = i == 1) }
             .setNegativeButton("ביטול", null).show()
     }
@@ -151,7 +158,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
     /** Asks the PC about every file marked as backed up; what's missing or damaged there is copied again next time. */
     private fun verifyPc(deep: Boolean) {
         if (a.busy()) return
-        val p = a.Progress("בודק את הגיבוי במחשב…")
+        val p = a.Progress("בודק את הגיבוי במחשב…", canHide = true)
         a.job("בדיקת הגיבוי", {
             p.update("מתחבר למחשב", 0, 0)
             SmbTarget.openSaved(a, cfg).use { t ->
@@ -159,24 +166,34 @@ class BackupScreen(a: MainActivity) : Screen(a) {
                 if (owner == Backup.Owner.OTHER_PHONE) error("במחשב יש גיבוי בשם „${cfg.name}“ מטלפון אחר.")
                 val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
                 cfg.pcDest = key
-                Backup.verify(a.archive, key, t, deep, { d, n -> p.update("נבדקו", d, n) }, { p.cancel.get() })
+                val r = Backup.verify(a.archive, key, t, deep, { d, n -> p.update("נבדקו", d, n) }, { p.cancel.get() })
+                // Kept here and not when the window opens: the app's screen may be gone by then.
+                if (deep) cfg.lastCheck = "${fmtDateTime(System.currentTimeMillis())}\n${checkText(r, deep)}"
+                r
             }
         }, p) { r ->
             val again = r.missing + r.damaged
-            val lines = ArrayList<String>()
-            if (p.cancel.get()) lines += "הבדיקה נעצרה לפני הסוף."
-            if (r.missing > 0) lines += "${fmtCount(r.missing)} קבצים לא נמצאו במחשב בגודל הנכון (אולי נמחקו שם)."
-            if (r.damaged > 0) lines += "${fmtCount(r.damaged)} קבצים במחשב שונים ממה שבטלפון."
-            if (again > 0) lines += "הם יועתקו שוב בגיבוי הבא."
-            if (r.lost > 0) lines += "${fmtCount(r.lost)} קבצים שגובו בעבר לא נמצאו במחשב, וגם בטלפון הם כבר לא נמצאים."
-            if (again == 0 && r.lost == 0 && !p.cancel.get()) lines += "✓ כל מה שמסומן כ„גובה“ נמצא במחשב, בגודל הנכון."
-            if (deep && r.compared > r.damaged) lines += "${fmtCount(r.compared - r.damaged)} קבצים הושוו לטלפון במלואם, וזהים לגמרי."
             AlertDialog.Builder(a).setTitle("בדיקת הגיבוי")
-                .setMessage(lines.joinToString("\n"))
+                .setMessage(checkText(r, deep))
                 .setPositiveButton(if (again > 0) "גיבוי עכשיו" else "אישור") { _, _ -> if (again > 0) runPc() }
                 .show()
             build()
         }
+    }
+
+    private fun checkText(r: Backup.Check, deep: Boolean): String {
+        val again = r.missing + r.damaged
+        val lines = ArrayList<String>()
+        if (r.stopped) lines += "הבדיקה נעצרה לפני הסוף." + (if (deep) " בפעם הבאה היא תמשיך מאותה נקודה." else "")
+        if (r.missing > 0) lines += "${fmtCount(r.missing)} קבצים לא נמצאו במחשב בגודל הנכון (אולי נמחקו שם)."
+        if (r.damaged > 0) lines += "${fmtCount(r.damaged)} קבצים במחשב שונים ממה שבטלפון, או שאי אפשר לקרוא אותם."
+        if (again > 0) lines += "הם יועתקו שוב בגיבוי הבא."
+        if (r.lost > 0) lines += "${fmtCount(r.lost)} קבצים שגובו בעבר לא נמצאו במחשב, וגם בטלפון הם כבר לא נמצאים."
+        if (again == 0 && r.lost == 0 && !r.stopped) lines += "✓ כל מה שמסומן כ„גובה“ נמצא במחשב, בגודל הנכון."
+        if (deep) lines += "${fmtCount(r.compared + r.resumed)} קבצים הושוו לטלפון במלואם, וזהים לגמרי" +
+            (if (r.resumed > 0) " (מהם ${fmtCount(r.resumed)} לפני שהבדיקה נעצרה בפעם הקודמת)." else ".")
+        if (deep && r.sizeOnly > 0) lines += "${fmtCount(r.sizeOnly)} קבצים כבר לא נמצאים בטלפון (או השתנו בו), ולכן נבדק רק שהם במחשב ובגודל הנכון."
+        return lines.joinToString("\n")
     }
 
     private fun done(r: Backup.Result, where: String) {
@@ -237,7 +254,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
 
     private fun runDisk(label: String, dir: File) {
         if (a.busy()) return
-        val p = a.Progress("מגבה לדיסק…")
+        val p = a.Progress("מגבה לדיסק…", canHide = true)
         a.job("גיבוי לדיסק", {
             val base = File(dir, Backup.DISK_FOLDER)
             base.mkdirs()
