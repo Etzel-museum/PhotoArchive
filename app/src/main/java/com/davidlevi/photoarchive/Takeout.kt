@@ -141,7 +141,7 @@ object Takeout {
 
         // Pass 1: dates from every selected part, since a photo's JSON can sit in a different part than the photo.
         for (p in parts) {
-            progress("קורא תאריכים – חלק ${p.number}", 0, 0)
+            progress(tr("קריאת תאריכים, חלק ${p.number}", "Reading dates, part ${p.number}"), 0, 0)
             runCatching {
                 ZipFile(p.file).use { z ->
                     for (e in z.entries()) {
@@ -162,7 +162,10 @@ object Takeout {
             val z = try {
                 ZipFile(p.file)
             } catch (e: Exception) {
-                r.problems += "חלק ${p.number}: הקובץ פגום או לא הורד עד הסוף – צריך להוריד אותו שוב."
+                r.problems += tr(
+                    "חלק ${p.number}: הקובץ פגום או שההורדה לא הושלמה. צריך להוריד אותו שוב.",
+                    "Part ${p.number}: the file is damaged or wasn't fully downloaded. Download it again."
+                )
                 continue
             }
             val exp = st.export(p.exportId)
@@ -180,12 +183,15 @@ object Takeout {
                 val need = media.sumOf { maxOf(it.size, 0L) }
                 val free = StatFs(archive.root.path).availableBytes
                 if (free < need + (200L shl 20)) {
-                    r.problems += "חלק ${p.number}: אין מספיק מקום פנוי (צריך ${fmtSize(need)}, פנוי ${fmtSize(free)})."
+                    r.problems += tr(
+                        "חלק ${p.number}: אין מספיק מקום (צריך ${fmtSize(need)}, פנוי ${fmtSize(free)}).",
+                        "Part ${p.number}: not enough space (needs ${fmtSize(need)}, ${fmtSize(free)} free)."
+                    )
                     return@use
                 }
                 for ((i, e) in media.withIndex()) {
                     if (cancelled()) return@use
-                    if (i % 10 == 0) progress("חלק ${p.number}", i, media.size)
+                    if (i % 10 == 0) progress(tr("חלק ${p.number}", "Part ${p.number}"), i, media.size)
                     val name = File(e.name).name
                     val t = freeName(tmp, name)
                     if (!extract(z, e, t)) { r.failed++; partFailed++; continue }
@@ -204,7 +210,7 @@ object Takeout {
                     }
                     if (i % 200 == 199) { archive.saveIndex(); st.save() }
                 }
-                progress("חלק ${p.number}", media.size, media.size)
+                progress(tr("חלק ${p.number}", "Part ${p.number}"), media.size, media.size)
                 finished = true
             }
             if (finished && partFailed == 0 && others.isEmpty()) {
@@ -216,16 +222,23 @@ object Takeout {
                 exp.parts += p.number
                 exp.unknown[p.number] = others.size
                 val names = others.take(3).joinToString(", ") { File(it).name } + (if (others.size > 3) "…" else "")
-                r.problems += "חלק ${p.number}: יש בו ${fmtCount(others.size)} קבצים שאינם תמונה או סרטון מוכרים ($names), " +
-                    "ולכן הקובץ לא נמחק. כדאי לשמור אותו (למשל במחשב) – אחרת הקבצים האלה יישארו רק בגוגל."
+                r.problems += tr(
+                    "חלק ${p.number}: ${nFiles(others.size)} בו לא זוהו כתמונה או סרטון ($names), ולכן קובץ ה-zip לא נמחק. " +
+                        "צריך לשמור אותו במחשב, כי הקבצים האלה נמצאים רק בו ובגוגל.",
+                    "Part ${p.number}: ${nFiles(others.size)} in it not recognized as photos or videos ($names), so the zip wasn't deleted. " +
+                        "Keep it on a PC: these files are only there and in Google."
+                )
             } else if (finished) {
-                r.problems += "חלק ${p.number}: ${fmtCount(partFailed)} קבצים לא יובאו. הקובץ לא נמחק – אפשר לייבא אותו שוב."
+                r.problems += tr(
+                    "חלק ${p.number}: ${nFiles(partFailed)} לא יובאו. קובץ ה-zip לא נמחק, ואפשר לייבא אותו שוב.",
+                    "Part ${p.number}: ${nFiles(partFailed)} not imported. The zip wasn't deleted, so you can import it again."
+                )
             }
             archive.saveIndex()
             st.save()
         }
 
-        progress("מסדר תאריכים", 0, 0)
+        progress(tr("סידור תאריכים", "Sorting dates"), 0, 0)
         r.dated += fixUndated(archive, st)
         archive.saveIndex()
         st.save()

@@ -22,7 +22,7 @@ object Scanner {
 
     /** Internal storage plus any mounted SD card / USB drive, with a display name. */
     fun volumes(ctx: Context): List<Pair<String, File>> {
-        val out = mutableListOf<Pair<String, File>>("זיכרון הטלפון" to Environment.getExternalStorageDirectory())
+        val out = mutableListOf<Pair<String, File>>(tr("זיכרון הטלפון", "Phone storage") to Environment.getExternalStorageDirectory())
         if (Build.VERSION.SDK_INT >= 30) {
             val sm = ctx.getSystemService(StorageManager::class.java)
             for (v in sm.storageVolumes) {
@@ -95,11 +95,11 @@ object Scanner {
     private fun labelFor(rel: String): String {
         val l = rel.lowercase()
         return when {
-            l == "dcim/camera" -> "מצלמה"
-            l.endsWith("screenshots") -> "צילומי מסך"
-            l == "download" || l == "downloads" -> "הורדות"
-            "telegram" in l -> "טלגרם ($rel)"
-            rel.isEmpty() -> "התיקייה הראשית"
+            l == "dcim/camera" -> tr("מצלמה", "Camera")
+            l.endsWith("screenshots") -> tr("צילומי מסך", "Screenshots")
+            l == "download" || l == "downloads" -> tr("הורדות", "Downloads")
+            "telegram" in l -> tr("טלגרם ($rel)", "Telegram ($rel)")
+            rel.isEmpty() -> tr("התיקייה הראשית", "Main folder")
             else -> rel
         }
     }

@@ -12,13 +12,16 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /** Where a photo came from. The WA_* values are used only inside WhatsApp's own folders. */
-enum class Src(val key: String, val he: String) {
-    CAMERA("cam", "מצלמה"),
-    SCREENSHOT("shot", "צילומי מסך"),
-    WHATSAPP("wa", "וואטסאפ"),
-    OTHER("other", "אחר"),
-    WA_RECEIVED("wa_in", "התקבלו"),
-    WA_SENT("wa_out", "נשלחו");
+enum class Src(val key: String, private val he: String, private val en: String) {
+    CAMERA("cam", "מצלמה", "Camera"),
+    SCREENSHOT("shot", "צילומי מסך", "Screenshots"),
+    WHATSAPP("wa", "וואטסאפ", "WhatsApp"),
+    OTHER("other", "אחר", "Other"),
+    WA_RECEIVED("wa_in", "התקבלו", "Received"),
+    WA_SENT("wa_out", "נשלחו", "Sent");
+
+    /** The name on the screen. */
+    val label: String get() = tr(he, en)
 
     companion object {
         fun of(key: String?): Src = values().firstOrNull { it.key == key } ?: OTHER

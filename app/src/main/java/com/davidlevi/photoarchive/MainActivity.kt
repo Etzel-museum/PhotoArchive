@@ -76,6 +76,7 @@ class MainActivity : Activity() {
         applyOverrideConfiguration(Configuration().apply {
             fontScale = 0f // "not set": keep the phone's
             uiMode = base.resources.configuration.uiMode
+            Lang.applyTo(this)
         })
     }
 
@@ -113,7 +114,7 @@ class MainActivity : Activity() {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
         frame = FrameLayout(this).apply {
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutDirection = Lang.direction
             setBackgroundColor(pal.bg)
         }
         setContentView(frame)
@@ -211,7 +212,7 @@ class MainActivity : Activity() {
             val r = runCatching(work)
             ui.post {
                 if (isDestroyed) return@post
-                r.onSuccess(done).onFailure { toast("שגיאה: ${it.message}") }
+                r.onSuccess(done).onFailure { toast(errorText(it)) }
             }
         }.start()
     }
@@ -221,7 +222,7 @@ class MainActivity : Activity() {
         val wait = AlertDialog.Builder(this).setMessage(message).setCancelable(false).show()
         async({ runCatching(work) }) { r ->
             wait.dismiss()
-            r.onSuccess(done).onFailure { toast("שגיאה: ${it.message}") }
+            r.onSuccess(done).onFailure { toast(errorText(it)) }
         }
     }
 
@@ -229,7 +230,7 @@ class MainActivity : Activity() {
     fun busy(): Boolean {
         val j = Jobs.current.get() ?: return false
         hiddenProgress?.let { it.reopen(); return true }
-        toast("כבר מתבצעת פעולה: $j. אפשר לנסות שוב כשהיא תסתיים.")
+        toast(tr("יש פעולה שעדיין רצה: $j", "Still running: $j"))
         return true
     }
 
@@ -249,7 +250,7 @@ class MainActivity : Activity() {
             val r = runCatching(work)
             // Before another job may start, or this would end that one's notification.
             if (progress != null) JobService.stop(
-                applicationContext, visible, r.exceptionOrNull()?.let { it.message ?: "שגיאה" }, hasSummary = !isDestroyed
+                applicationContext, visible, r.exceptionOrNull()?.let { errorText(it) }, hasSummary = !isDestroyed
             )
             Jobs.current.set(null)
             ui.post {
@@ -257,9 +258,9 @@ class MainActivity : Activity() {
                 if (isDestroyed) return@post
                 r.onSuccess(done).onFailure {
                     // A window, not a passing message: whoever left the app meanwhile should still see it.
-                    if (progress == null) toast("שגיאה: ${it.message}")
-                    else AlertDialog.Builder(this).setTitle("$name – לא הושלם").setMessage(it.message ?: "שגיאה")
-                        .setPositiveButton("אישור", null).show()
+                    if (progress == null) toast(errorText(it))
+                    else AlertDialog.Builder(this).setTitle(tr("$name: לא הושלם", "$name: not completed")).setMessage(errorText(it))
+                        .setPositiveButton(OK, null).show()
                 }
             }
         }.start()
@@ -283,7 +284,7 @@ class MainActivity : Activity() {
         val cancel = AtomicBoolean(false)
         /** Also shown in the notification ([JobService]). */
         @Volatile var background = false
-        private val text = label("מתחיל…", 15f, pal.text)
+        private val text = label(tr("מתחיל…", "Starting…"), 15f, pal.text)
         private val bar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
         /** The same two in [card], while it is shown. */
         private var card: View? = null
@@ -298,8 +299,8 @@ class MainActivity : Activity() {
             })
             .setCancelable(false)
             .apply {
-                if (canStop) setNegativeButton("עצירה") { _, _ -> cancel.set(true); toast("עוצר…") }
-                if (canHide) setPositiveButton("המשך ברקע") { _, _ -> hide() }
+                if (canStop) setNegativeButton(tr("עצירה", "Stop")) { _, _ -> cancel.set(true); toast(tr("עוצר…", "Stopping…")) }
+                if (canHide) setPositiveButton(tr("המשך ברקע", "Run in background")) { _, _ -> hide() }
             }
             .show()
 
@@ -310,7 +311,7 @@ class MainActivity : Activity() {
         private fun hide() {
             hiddenProgress = this
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            toast("ממשיך ברקע. אפשר לצאת מהאפליקציה ולכבות את המסך.")
+            toast(tr("ממשיך ברקע. אפשר לצאת מהאפליקציה.", "Running in the background. You can leave the app."))
             stack.lastOrNull()?.onShow()
         }
 
@@ -323,7 +324,7 @@ class MainActivity : Activity() {
                 addView(label(title, 17f, pal.text, bold = true))
                 addView(t.apply { setPadding(0, dpi(6), 0, 0) })
                 addView(b, lp(MATCH, WRAP))
-                addView(label("לחיצה כאן: עצירה או פתיחת החלון", 14f, pal.accent))
+                addView(label(tr("פתיחה או עצירה", "Open or stop"), 14f, pal.accent, bold = true))
                 setOnClickListener { if (hiddenProgress === this@Progress) reopen() }
             }
             card = c
@@ -362,7 +363,7 @@ class MainActivity : Activity() {
         private fun show(what: String, done: Int, total: Int) = post {
             bar.isIndeterminate = total == 0
             if (total > 0) { bar.max = total; bar.progress = done }
-            text.text = if (total > 0) "$what: ${fmtCount(done)} מתוך ${fmtCount(total)}" else "$what…"
+            text.text = if (total > 0) tr("$what: ${fmtCount(done)} מתוך ${fmtCount(total)}", "$what: ${fmtCount(done)} of ${fmtCount(total)}") else "$what…"
             cardText?.text = text.text
             cardBar?.let { copyBar(it) }
         }
@@ -415,29 +416,37 @@ class MainActivity : Activity() {
             else -> "*/*"
         }
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(i, "שיתוף"))
-        if (items.size > list.size) toast("אפשר לשתף עד 100 פריטים בבת אחת")
+        startActivity(Intent.createChooser(i, tr("שיתוף", "Share")))
+        if (items.size > list.size) toast(tr("אפשר לשתף עד 100 פריטים בכל פעם", "You can share up to 100 items at a time"))
     }
 
     fun openVideo(f: File) {
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uriOf(f), "video/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try { startActivity(i) } catch (e: ActivityNotFoundException) { toast("אין בטלפון אפליקציה לניגון סרטונים") }
+        try { startActivity(i) } catch (e: ActivityNotFoundException) { toast(tr("אין בטלפון אפליקציה להפעלת סרטונים", "No app on the phone can play videos")) }
     }
 
     fun openApp(pkg: String) {
         val i = packageManager.getLaunchIntentForPackage(pkg)
-        if (i == null) toast("האפליקציה לא מותקנת") else startActivity(i)
+        if (i == null) toast(tr("האפליקציה לא מותקנת", "The app isn't installed")) else startActivity(i)
     }
 
-    /** Title row with a back arrow (pointing right, since the app is right-to-left). */
+    private fun errorText(e: Throwable): String = e.message ?: tr("משהו השתבש", "Something went wrong")
+
+    /** Title row with a back arrow. */
     fun topBar(title: String, back: Boolean = true): LinearLayout = hbox().apply {
-        setPaddingRelative(dpi(16), dpi(12), dpi(8), dpi(12))
-        if (back) addView(label("→", 26f, pal.accent, bold = true).apply {
-            setPaddingRelative(dpi(4), dpi(2), dpi(16), dpi(2))
-            setOnClickListener { back() }
-        })
-        addView(label(title, 21f, pal.text, bold = true), lp(0, WRAP, 1f))
+        setPaddingRelative(dpi(if (back) 4 else 20), dpi(8), dpi(8), dpi(8))
+        minimumHeight = dpi(60)
+        if (back) addView(backArrow(pal.text), lp(dpi(48), dpi(48)).apply { marginEnd = dpi(4) })
+        addView(label(title, 22f, pal.text, bold = true), lp(0, WRAP, 1f))
+    }
+
+    /** Points to where the screen came from: right in Hebrew, left in English. */
+    fun backArrow(color: Int): View = icon(R.drawable.ic_back, color).apply {
+        setPadding(dpi(12), dpi(12), dpi(12), dpi(12))
+        contentDescription = tr("חזרה", "Back")
+        ripple(dp(24f))
+        setOnClickListener { back() }
     }
 
     /** A rounded card container. */
@@ -462,17 +471,20 @@ class PermissionScreen(a: MainActivity) : Screen(a) {
     override val view: View
 
     init {
-        val (v, body) = a.page("ארכיון תמונות", back = false)
+        val (v, body) = a.page(tr("ארכיון תמונות", "Photo Archive"), back = false)
         view = v
-        body.addView(a.label(
-            "כדי לסדר את התמונות והסרטונים, האפליקציה צריכה גישה לקבצים בטלפון.\n\n" +
-                "שום תמונה לא נשלחת לאינטרנט. האפליקציה מתחברת רק למחשב שלכם, אם תגדירו גיבוי אליו, " +
-                "ולאתר ההורדות שלה, רק כשלוחצים על „בדיקת עדכון“.\n\n" +
-                "במסך שייפתח, הדליקו את „גישה לכל הקבצים“ (או „אפשר ניהול של כל הקבצים“) וחזרו לכאן.",
-            18f, pal.text
-        ))
-        body.addView(a.button("מתן הרשאה", pal, pal.accentFill) { a.requestAccess() }, lp(MATCH, WRAP).apply {
-            topMargin = a.dpi(24)
-        })
+        body.addView(a.card().apply {
+            addView(a.tile(R.drawable.ic_photos, pal.blue, 56), lp(a.dpi(56), a.dpi(56)))
+            addView(a.label(tr("גישה לתמונות שלך", "Access to your photos"), 20f, pal.text, bold = true).apply {
+                setPadding(0, a.dpi(16), 0, a.dpi(8))
+            })
+            addView(a.label(tr(
+                "במסך הבא מפעילים את „גישה לכל הקבצים“ וחוזרים לכאן.\n\nהתמונות לא נשלחות לאינטרנט.",
+                "On the next screen, turn on \"All files access\" and come back here.\n\nYour photos are never sent to the internet."
+            ), 17f, pal.text2))
+            addView(a.button(tr("המשך", "Continue"), pal, pal.accentFill) { a.requestAccess() }, lp(MATCH, WRAP).apply {
+                topMargin = a.dpi(20)
+            })
+        }, lp(MATCH, WRAP).apply { topMargin = a.dpi(12) })
     }
 }

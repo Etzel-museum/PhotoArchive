@@ -23,7 +23,7 @@ class AutoWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
         val ctx = applicationContext
         if (!ctx.hasStorageAccess()) return Result.success()
         // Something else heavy is running in the app right now: try again later.
-        if (!Jobs.current.compareAndSet(null, "פעולה אוטומטית")) return Result.retry()
+        if (!Jobs.current.compareAndSet(null, tr("פעולה אוטומטית", "Automatic run"))) return Result.retry()
         try {
             runCatching { AutoWork.runOnce(ctx) { isStopped } }
         } finally {
@@ -70,9 +70,10 @@ object AutoWork {
         if (last == 0L && now - cfg.setupAt < 15 * 86_400_000L) return
         if (now - cfg.lateNotice < 3 * 86_400_000L) return
         val shown = JobService.remind(
-            ctx, "הרבה זמן לא הושלם גיבוי",
-            (if (last == 0L) "עוד לא הושלם אף גיבוי של התמונות." else "הגיבוי האחרון שהושלם: ${fmtDate(last)}.") +
-                " כדאי לפתוח את האפליקציה כשהמחשב דלוק, וללחוץ על „גיבוי עכשיו“."
+            ctx, tr("התמונות לא גובו לאחרונה", "Your photos haven't been backed up lately"),
+            (if (last == 0L) tr("עוד לא הושלם גיבוי.", "No backup was completed yet.")
+            else tr("הגיבוי האחרון: ${fmtDate(last)}.", "Last backup: ${fmtDate(last)}.")) +
+                tr(" לוחצים כאן כדי לגבות.", " Tap to back up.")
         )
         if (shown) cfg.lateNotice = now
     }
@@ -121,7 +122,7 @@ object AutoWork {
                 SmbTarget.openSaved(ctx, cfg, auto = true).use { t ->
                     val owner = Backup.checkOwner(t, cfg.name, cfg)
                     if (owner == Backup.Owner.OTHER_PHONE) {
-                        error("תיקיית הגיבוי „${cfg.name}“ שייכת לטלפון אחר")
+                        error(tr("תיקיית הגיבוי „${cfg.name}“ שייכת לטלפון אחר.", "The backup folder \"${cfg.name}\" belongs to another phone."))
                     }
                     val key = Backup.destKey(archive, t, cfg.name, owner, "pc")
                     cfg.pcDest = key
@@ -135,7 +136,7 @@ object AutoWork {
                     }
                 }
             } catch (e: Exception) {
-                cfg.lastError = e.message ?: "אין חיבור למחשב"
+                cfg.lastError = e.message ?: tr("אין חיבור למחשב", "Can't connect to the PC")
             }
         }
 

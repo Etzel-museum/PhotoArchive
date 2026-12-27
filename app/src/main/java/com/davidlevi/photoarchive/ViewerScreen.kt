@@ -39,11 +39,11 @@ class ViewerScreen(
     private val maxPx = a.resources.displayMetrics.let { max(it.widthPixels, it.heightPixels) }
     private val pages = Pages()
     private val info = a.label("", 14f, Color.WHITE)
-    private val favBtn = darkButton("") { toggleFavorite() }
+    private val favBtn = a.iconButton(R.drawable.ic_heart_off, "", Color.WHITE) { toggleFavorite() }
 
     private val pager = ViewPager2(a).apply {
-        // Right-to-left, like the grid: the next (older) one is on the left.
-        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        // Like the grid: in Hebrew the next (older) one is on the left.
+        layoutDirection = Lang.direction
         adapter = pages
         offscreenPageLimit = 1
     }
@@ -83,11 +83,8 @@ class ViewerScreen(
 
     private val topBar = a.hbox().apply {
         setBackgroundColor(0x66000000)
-        setPaddingRelative(a.dpi(16), a.dpi(12), a.dpi(16), a.dpi(12))
-        addView(a.label("→", 26f, Color.WHITE, bold = true).apply {
-            setPaddingRelative(a.dpi(4), a.dpi(2), a.dpi(16), a.dpi(2))
-            setOnClickListener { a.back() }
-        })
+        setPaddingRelative(a.dpi(4), a.dpi(8), a.dpi(16), a.dpi(8))
+        addView(a.backArrow(Color.WHITE), lp(a.dpi(48), a.dpi(48)).apply { marginEnd = a.dpi(4) })
         addView(info, lp(0, WRAP, 1f))
     }
     private val bottomBar = a.vbox().apply {
@@ -95,10 +92,10 @@ class ViewerScreen(
         setPadding(a.dpi(8), a.dpi(8), a.dpi(8), a.dpi(8))
         addView(videoBar, lp(MATCH, WRAP))
         addView(a.hbox().apply {
-            addView(darkButton("שיתוף") { items.getOrNull(pos)?.let { a.share(listOf(it)) } }, lp(0, WRAP, 1f))
+            addView(a.iconButton(R.drawable.ic_share, tr("שיתוף", "Share"), Color.WHITE) { items.getOrNull(pos)?.let { a.share(listOf(it)) } }, lp(0, WRAP, 1f))
             if (onDeleted != null) {
                 addView(favBtn, lp(0, WRAP, 1f))
-                addView(darkButton("מחיקה") { confirmDelete() }, lp(0, WRAP, 1f))
+                addView(a.iconButton(R.drawable.ic_trash, tr("מחיקה", "Delete"), Color.WHITE) { confirmDelete() }, lp(0, WRAP, 1f))
             }
         }, lp(MATCH, WRAP))
     }
@@ -135,7 +132,7 @@ class ViewerScreen(
             }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
                 if (abs(velocityX) < abs(velocityY) || abs(velocityX) < 600) return false
-                val to = pos + if (velocityX > 0) 1 else -1
+                val to = pos + if ((velocityX > 0) != Lang.en) 1 else -1
                 if (to in items.indices) {
                     stopVideo()
                     pager.setCurrentItem(to, true)
@@ -169,13 +166,6 @@ class ViewerScreen(
         showInfo()
     }
 
-    private fun darkButton(text: String, onClick: () -> Unit): TextView =
-        a.label(text, 17f, Color.WHITE, bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, a.dpi(12), 0, a.dpi(12))
-            setOnClickListener { onClick() }
-        }
-
     private fun toggleBars() {
         val v = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         topBar.visibility = v
@@ -184,10 +174,10 @@ class ViewerScreen(
 
     private fun showInfo() {
         val m = items.getOrNull(pos) ?: return
-        val from = (if (m.group != null) "${m.src.he} – ${m.group}" else m.src.he) +
-            (if (m.inPlace) " · בתיקיית וואטסאפ" else "") + (if (m.fromGoogle) " · מ-Google Photos" else "")
-        info.text = "${fmtDate(m.time)} · ${fmtSize(m.size)} · $from\n${fmtCount(pos + 1)} מתוך ${fmtCount(items.size)}"
-        favBtn.text = if (m.favorite) "♥ במועדפים" else "♡ למועדפים"
+        val from = (if (m.group != null) "${m.src.label} · ${m.group}" else m.src.label) +
+            (if (m.inPlace) tr(" · בוואטסאפ", " · In WhatsApp") else "") + (if (m.fromGoogle) tr(" · מ-Google Photos", " · From Google Photos") else "")
+        info.text = "${fmtDate(m.time)} · ${fmtSize(m.size)} · $from\n" + tr("${fmtCount(pos + 1)} מתוך ${fmtCount(items.size)}", "${fmtCount(pos + 1)} of ${fmtCount(items.size)}")
+        favBtn.setIcon(if (m.favorite) R.drawable.ic_heart else R.drawable.ic_heart_off, tr("מועדפים", "Favorite"))
     }
 
     private fun toggleFavorite() {
@@ -350,13 +340,15 @@ class ViewerScreen(
     private fun confirmDelete() {
         val m = items.getOrNull(pos) ?: return
         val twin = if (m.twins.isEmpty()) "" else
-            "\n\nהעותק שבתיקיית וואטסאפ יימחק גם הוא, ובצ'אט הפריט יופיע מטושטש."
+            tr("\n\nגם העותק בוואטסאפ יימחק, והפריט יופיע מטושטש בצ'אט.", "\n\nThe copy in WhatsApp is deleted too, and the item will look blurred in the chat.")
         AlertDialog.Builder(a)
-            .setMessage("להעביר לסל המחזור? אפשר לשחזר בהגדרות במשך ${Archive.TRASH_DAYS} יום.$twin")
-            .setPositiveButton("מחיקה") { _, _ ->
-                a.async({ a.archive.trash(listOf(m)) }) { n -> if (n == 0) a.toast("המחיקה נכשלה") else removed(m) }
+            .setTitle(tr("להעביר לאשפה?", "Move to the trash?"))
+            .setMessage(tr("יימחק לתמיד אחרי ${Archive.TRASH_DAYS} יום. עד אז אפשר לשחזר מהאשפה.",
+                "Deleted forever after ${Archive.TRASH_DAYS} days. Until then you can restore from the trash.") + twin)
+            .setPositiveButton(tr("העברה לאשפה", "Move to trash")) { _, _ ->
+                a.async({ a.archive.trash(listOf(m)) }) { n -> if (n == 0) a.toast(tr("המחיקה נכשלה", "Couldn't delete")) else removed(m) }
             }
-            .setNegativeButton("ביטול", null)
+            .setNegativeButton(CANCEL, null)
             .show()
     }
 

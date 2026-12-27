@@ -15,10 +15,10 @@ object WhatsApp {
     fun installs(): List<WaApp> {
         val ext = Environment.getExternalStorageDirectory()
         return listOf(
-            WaApp("וואטסאפ", "com.whatsapp", File(ext, "Android/media/com.whatsapp/WhatsApp")),
-            WaApp("וואטסאפ ביזנס", "com.whatsapp.w4b", File(ext, "Android/media/com.whatsapp.w4b/WhatsApp Business")),
+            WaApp(tr("וואטסאפ", "WhatsApp"), "com.whatsapp", File(ext, "Android/media/com.whatsapp/WhatsApp")),
+            WaApp(tr("וואטסאפ ביזנס", "WhatsApp Business"), "com.whatsapp.w4b", File(ext, "Android/media/com.whatsapp.w4b/WhatsApp Business")),
             // Before 2021 WhatsApp kept its files here; old phones often still have media left in it.
-            WaApp("וואטסאפ (תיקייה ישנה)", "com.whatsapp", File(ext, "WhatsApp"))
+            WaApp(tr("וואטסאפ (תיקייה ישנה)", "WhatsApp (old folder)"), "com.whatsapp", File(ext, "WhatsApp"))
         ).filter { File(it.root, "Media").isDirectory || File(it.root, "Databases").isDirectory }
     }
 
@@ -73,7 +73,7 @@ object WhatsApp {
      * Written under a temporary name first, so a folder with a date is always whole.
      */
     fun copyBackup(w: WaApp, archive: Archive): File {
-        val b = latestBackup(w) ?: error("לא נמצא גיבוי מלא של וואטסאפ בטלפון")
+        val b = latestBackup(w) ?: error(tr("לא נמצא בטלפון גיבוי מלא של וואטסאפ.", "No full WhatsApp backup was found on the phone."))
         archive.ensure()
         val base = File(archive.waBackupDir, w.folder)
         val dest = File(base, b.stamp)
@@ -85,15 +85,15 @@ object WhatsApp {
             for (f in b.files) {
                 val len = f.length()
                 val time = f.lastModified()
-                if (!copyVerified(f, File(tmp, f.name))) error("ההעתקה נכשלה – אולי אין מספיק מקום")
-                if (f.length() != len || f.lastModified() != time) error("וואטסאפ מעדכנת את הגיבוי ברגע זה. כדאי לנסות שוב בעוד כמה דקות.")
+                if (!copyVerified(f, File(tmp, f.name))) error(tr("ההעתקה נכשלה. ייתכן שאין מספיק מקום.", "Copying failed. There may not be enough space."))
+                if (f.length() != len || f.lastModified() != time) error(tr("וואטסאפ מעדכנת את הגיבוי עכשיו. נסו שוב בעוד כמה דקות.", "WhatsApp is updating the backup right now. Try again in a few minutes."))
             }
             File(w.root, "Backups").listFiles()?.filter { it.isFile }?.forEach {
                 val d = File(tmp, "Backups")
                 d.mkdirs()
                 runCatching { copyVerified(it, File(d, it.name)) }
             }
-            if (!tmp.renameTo(dest)) error("ההעתקה נכשלה")
+            if (!tmp.renameTo(dest)) error(tr("ההעתקה נכשלה.", "Copying failed."))
         } finally {
             tmp.deleteRecursively()
         }
@@ -227,7 +227,7 @@ class ListLibrary(
 
 /** WhatsApp's media as a gallery library. */
 class WaLibrary(private val a: MainActivity, private val w: WaApp) : Library {
-    override val title = "${w.name} – תמונות וסרטונים"
+    override val title = w.name
     override val sources = listOf(Src.WA_RECEIVED, Src.WA_SENT)
     override fun load(fresh: Boolean) = WhatsApp.mediaItems(w, a.archive, fresh = fresh)
 }

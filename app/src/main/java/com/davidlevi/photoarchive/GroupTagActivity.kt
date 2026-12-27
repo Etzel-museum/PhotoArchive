@@ -2,7 +2,9 @@ package com.davidlevi.photoarchive
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,17 +20,25 @@ import java.util.zip.ZipInputStream
 class GroupTagActivity : Activity() {
     private lateinit var archive: Archive
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        applyOverrideConfiguration(Configuration().apply {
+            fontScale = 0f // "not set": keep the phone's
+            Lang.applyTo(this)
+        })
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         archive = Archive.get(this)
         if (!hasStorageAccess()) {
-            Toast.makeText(this, "צריך קודם לפתוח את ארכיון תמונות ולאשר גישה לקבצים", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, tr("פתחו קודם את ארכיון תמונות ואשרו גישה לקבצים", "First open Photo Archive and allow access to files"), Toast.LENGTH_LONG).show()
             finish()
             return
         }
         val uris = streams(intent)
         if (uris.isEmpty()) { finish(); return }
-        val wait = AlertDialog.Builder(this).setMessage("קורא את הייצוא…").setCancelable(false).show()
+        val wait = AlertDialog.Builder(this).setMessage(tr("קורא את הצ'אט…", "Reading the chat…")).setCancelable(false).show()
         Thread {
             val r = runCatching { read(uris) }
             runOnUiThread {
@@ -37,8 +47,8 @@ class GroupTagActivity : Activity() {
                 val (guess, names) = r.getOrElse { null to emptySet() }
                 if (names.isEmpty()) {
                     AlertDialog.Builder(this)
-                        .setMessage("לא נמצאו בייצוא תמונות או סרטונים.\n\nבייצוא הצ'אט צריך לבחור „כולל מדיה“.")
-                        .setPositiveButton("אישור", null)
+                        .setMessage(tr("לא נמצאו תמונות או סרטונים. בייצוא הצ'אט בוחרים „כולל מדיה“.", "No photos or videos found. When exporting the chat, choose \"Include media\"."))
+                        .setPositiveButton(OK, null)
                         .setOnDismissListener { finish() }.show()
                 } else ask(intent.getStringExtra(Intent.EXTRA_SUBJECT)?.let { chatName(it, hasExtension = false) } ?: guess, names)
             }
@@ -55,10 +65,10 @@ class GroupTagActivity : Activity() {
             addView(input)
         }
         AlertDialog.Builder(this)
-            .setTitle("תיוג לפי קבוצה")
-            .setMessage("נמצאו בייצוא ${fmtCount(names.size)} קבצים. מה שם הקבוצה?")
+            .setTitle(tr("שם הקבוצה", "Group name"))
+            .setMessage(tr("${nFiles(names.size)} יתויגו בשם הזה.", "${nFiles(names.size)} will be tagged with this name."))
             .setView(box)
-            .setPositiveButton("שמירה") { _, _ ->
+            .setPositiveButton(tr("שמירה", "Save")) { _, _ ->
                 val name = input.text.toString().trim()
                 if (name.isEmpty()) return@setPositiveButton
                 Thread {
@@ -66,13 +76,13 @@ class GroupTagActivity : Activity() {
                     runOnUiThread {
                         Toast.makeText(
                             this,
-                            if (ok) "תויגו ${fmtCount(names.size)} קבצים בשם „$name“" else "השמירה נכשלה",
+                            if (ok) tr("${nFiles(names.size)} תויגו: $name", "${nFiles(names.size)} tagged: $name") else tr("השמירה נכשלה", "Couldn't save"),
                             Toast.LENGTH_LONG
                         ).show()
                     }
                 }.start()
             }
-            .setNegativeButton("ביטול", null)
+            .setNegativeButton(CANCEL, null)
             .setOnDismissListener { finish() }
             .show()
     }

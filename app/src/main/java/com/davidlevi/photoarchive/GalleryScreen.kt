@@ -27,7 +27,7 @@ interface Library {
     /** [fresh]: read every folder from the disk instead of reusing unchanged folders' lists. */
     fun load(fresh: Boolean = false): List<MediaItem>
     val emptyText: String
-        get() = "אין כאן עדיין תמונות.\n\nאפשר להעביר תמונות לכאן: ניהול ← „איסוף תמונות מהטלפון“."
+        get() = tr("אין עדיין תמונות\n\nמעבירים תמונות לכאן בניהול ← „העברה לארכיון“", "No photos yet\n\nMove photos here in Manage → \"Move to archive\"")
 }
 
 /**
@@ -35,7 +35,7 @@ interface Library {
  * A WhatsApp file that was copied to the archive is joined to its copy, so the photo shows once.
  */
 class ArchiveLibrary(private val a: MainActivity) : Library {
-    override val title = "התמונות שלי"
+    override val title = tr("תמונות", "Photos")
     override val sources = listOf(Src.CAMERA, Src.SCREENSHOT, Src.WHATSAPP, Src.OTHER)
     override fun load(fresh: Boolean): List<MediaItem> {
         val wa = WhatsApp.installs().flatMap { WhatsApp.mediaItems(it, a.archive, Src.WHATSAPP, fresh) }
@@ -58,9 +58,9 @@ class ArchiveLibrary(private val a: MainActivity) : Library {
 /** The photos and videos marked with a heart. */
 class FavoritesLibrary(private val a: MainActivity) : Library {
     private val all = ArchiveLibrary(a)
-    override val title = "מועדפים"
+    override val title = tr("מועדפים", "Favorites")
     override val sources = all.sources
-    override val emptyText = "עוד אין מועדפים.\n\nפותחים תמונה ולוחצים על ♡, או מסמנים כמה תמונות ברשימה."
+    override val emptyText = tr("אין עדיין מועדפים\n\nלוחצים על הלב בתמונה כדי להוסיף", "No favorites yet\n\nTap the heart on a photo to add it")
     override fun load(fresh: Boolean): List<MediaItem> {
         val f = a.archive.favorites()
         return all.load(fresh).filter { !it.copied && a.archive.isFavorite(it, f) }
@@ -68,9 +68,13 @@ class FavoritesLibrary(private val a: MainActivity) : Library {
 }
 
 /** The location filter: everything, archive files, WhatsApp files shown in place, files from a Takeout export. */
-private val PLACES = arrayOf(
-    "כל המיקומים", "בארכיון", "בתיקיית וואטסאפ", "הגיע מ-Google Photos", "גובה למחשב", "עוד לא גובה למחשב"
+private val PLACES: Array<String> get() = arrayOf(
+    tr("כל המיקומים", "All locations"), tr("בארכיון", "In the archive"), tr("בוואטסאפ", "In WhatsApp"),
+    tr("מ-Google Photos", "From Google Photos"), tr("גובו למחשב", "Backed up to the PC"), tr("לא גובו למחשב", "Not backed up to the PC")
 )
+
+private val TYPES: Array<String> get() =
+    arrayOf(tr("תמונות וסרטונים", "Photos & videos"), tr("תמונות", "Photos"), tr("סרטונים", "Videos"))
 
 /** Index of "גובה למחשב" in the location filter, for opening the gallery on it. */
 const val PLACE_BACKED_UP = 4
@@ -126,14 +130,9 @@ class GalleryScreen(
     private val cellPx get() = a.resources.displayMetrics.widthPixels / span
 
     private val title = a.label(lib.title, 20f, pal.text, bold = true)
-    private val subtitle = a.label("טוען…", 14f, pal.muted)
+    private val subtitle = a.label(tr("טוען…", "Loading…"), 14f, pal.muted)
     private val yearChip = chip { pickYear() }
-    private val typeChip = chip { pickType() }
-    private val srcChip = chip { pickSrc() }
-    private val groupChip = chip { pickGroup() }
-    private val placeChip = chip { pickPlace() }
     private val kindChip = chip { pickKind() }
-    private val sortChip = chip { pickSort() }
     // Only year, content and "more" sit in the row; the other filters are inside "more".
     private val moreChip = chip { pickMore() }
     private val clearChip = chip { clearFilters() }
@@ -156,35 +155,35 @@ class GalleryScreen(
         adapter = this@GalleryScreen.adapter
     }
 
-    private val favBtn = a.button("♡", pal) { favoriteSelected() }
+    private val favBtn = a.iconButton(R.drawable.ic_heart_off, tr("מועדפים", "Favorite"), pal.text) { favoriteSelected() }
     private val selInfo = a.label("", 16f, pal.text, bold = true)
     private val selBar = a.vbox().apply {
         setBackgroundColor(pal.card)
-        setPadding(a.dpi(16), a.dpi(10), a.dpi(16), a.dpi(12))
+        setPadding(a.dpi(8), a.dpi(6), a.dpi(8), a.dpi(6))
         visibility = View.GONE
         addView(a.hbox().apply {
+            addView(a.icon(R.drawable.ic_close, pal.text).apply {
+                setPadding(a.dpi(10), a.dpi(10), a.dpi(10), a.dpi(10))
+                contentDescription = CANCEL
+                ripple(a.dp(22f))
+                setOnClickListener { endSelection() }
+            }, lp(a.dpi(44), a.dpi(44)).apply { marginEnd = a.dpi(6) })
             addView(selInfo, lp(0, WRAP, 1f))
-            addView(textButton("בחר הכול") { selectAll() })
-            addView(textButton("ביטול") { endSelection() })
+            addView(textButton(tr("בחירת הכול", "Select all")) { selectAll() })
         })
         addView(a.hbox().apply {
-            addView(a.button("מחיקה", pal, pal.dangerFill) { confirmDelete() }, lp(0, WRAP, 1f))
-            addView(View(a), lp(a.dpi(10), 1))
-            addView(favBtn)
-            addView(View(a), lp(a.dpi(10), 1))
-            addView(a.button("שיתוף", pal) { a.share(selected.values.toList()) }, lp(0, WRAP, 1f))
-        }, lp(MATCH, WRAP).apply { topMargin = a.dpi(8) })
+            addView(a.iconButton(R.drawable.ic_share, tr("שיתוף", "Share"), pal.text) { a.share(selected.values.toList()) }, lp(0, WRAP, 1f))
+            addView(favBtn, lp(0, WRAP, 1f))
+            addView(a.iconButton(R.drawable.ic_trash, tr("מחיקה", "Delete"), pal.text) { confirmDelete() }, lp(0, WRAP, 1f))
+        }, lp(MATCH, WRAP))
     }
 
     override val view: View = a.vbox().apply {
         addView(a.hbox().apply {
-            setPaddingRelative(a.dpi(16), a.dpi(12), a.dpi(8), a.dpi(8))
-            if (!root) addView(a.label("→", 26f, pal.accent, bold = true).apply {
-                setPaddingRelative(a.dpi(4), a.dpi(2), a.dpi(16), a.dpi(2))
-                setOnClickListener { a.back() }
-            })
+            setPaddingRelative(a.dpi(if (root) 16 else 4), a.dpi(10), a.dpi(8), a.dpi(8))
+            if (!root) addView(a.backArrow(pal.text), lp(a.dpi(48), a.dpi(48)).apply { marginEnd = a.dpi(4) })
             addView(a.vbox().apply { addView(title); addView(subtitle) }, lp(0, WRAP, 1f))
-            addView(textButton("סריקה") { load(fresh = true) })
+            addView(textButton(tr("סריקה", "Scan")) { load(fresh = true) })
         })
         addView(HorizontalScrollView(a).apply {
             isHorizontalScrollBarEnabled = false
@@ -211,7 +210,7 @@ class GalleryScreen(
      * Google Photos. [quiet]: on returning to the screen; shows only what changed meanwhile.
      */
     private fun load(fresh: Boolean = false, quiet: Boolean = false) {
-        if (!quiet) subtitle.text = if (fresh) "סורק את כל הקבצים…" else "טוען…"
+        if (!quiet) subtitle.text = if (fresh) tr("סורק…", "Scanning…") else tr("טוען…", "Loading…")
         val t = ++ticket
         a.async({ lib.load(fresh).also { applyMarks(it) } }) { list ->
             if (t != ticket) {
@@ -228,7 +227,7 @@ class GalleryScreen(
             selected.keys.retainAll(paths)
             if (selected.isEmpty()) selecting = false
             refilter()
-            if (fresh) a.toast("הסריקה הסתיימה: ${fmtCount(list.count { !it.copied })} פריטים")
+            if (fresh) a.toast(tr("הסריקה הסתיימה", "Scan complete") + " · " + nItems(list.count { !it.copied }))
         }
     }
 
@@ -276,8 +275,17 @@ class GalleryScreen(
 
     private fun chip(onClick: () -> Unit): TextView = a.label("", 14f, pal.text).apply {
         background = roundRect(pal.card, a.dp(18f), pal.line, a.dpi(1))
+        ripple(a.dp(18f))
         setPadding(a.dpi(14), a.dpi(8), a.dpi(14), a.dpi(8))
         setOnClickListener { onClick() }
+    }
+
+    /** Colored while its filter is on. */
+    private fun setChip(c: TextView, text: String, on: Boolean) {
+        c.text = "$text ▾"
+        c.setTextColor(if (on) pal.blue.fg else pal.text)
+        c.background = if (on) roundRect(pal.blue.bg, a.dp(18f), pal.blue.bg, a.dpi(1))
+        else roundRect(pal.card, a.dp(18f), pal.line, a.dpi(1))
     }
 
     private fun textButton(text: String, onClick: () -> Unit): TextView =
@@ -321,21 +329,16 @@ class GalleryScreen(
             if (selected.isEmpty()) selecting = false
         }
 
-        yearChip.text = "${year ?: "כל השנים"} ▾"
-        typeChip.text = "${arrayOf("תמונות וסרטונים", "רק תמונות", "רק סרטונים")[type]} ▾"
-        srcChip.text = "${src?.he ?: "כל המקורות"} ▾"
-        groupChip.text = "${groupLabel(group)} ▾"
-        kindChip.text = "${Kind.CHOICES.first { it.second == kind }.first} ▾"
-        placeChip.text = "${PLACES[place]} ▾"
+        setChip(yearChip, year?.toString() ?: tr("כל השנים", "All years"), year != null)
+        setChip(kindChip, Kind.CHOICES.first { it.second == kind }.first, kind != 0)
         val more = listOf(place != 0, type != 0, src != null, group != null, bySize).count { it }
-        moreChip.text = if (more == 0) "עוד סינונים ▾" else "עוד סינונים ($more) ▾"
-        clearChip.text = "ניקוי ✕"
+        setChip(moreChip, tr("סינון", "Filters") + if (more == 0) "" else " ($more)", more > 0)
+        clearChip.text = tr("ניקוי ✕", "Clear ✕")
         clearChip.visibility = if (more > 0 || year != null || kind != 0) View.VISIBLE else View.GONE
-        sortChip.text = "${if (bySize) "הגדולים קודם" else "לפי תאריך"} ▾"
-        subtitle.text = "${fmtCount(shown.size)} פריטים · ${fmtSize(shown.sumOf { it.size })}"
+        subtitle.text = "${nItems(shown.size)} · ${fmtSize(shown.sumOf { it.size })}"
 
         empty.text = if (all.isEmpty()) lib.emptyText
-        else "אין פריטים שמתאימים לסינון."
+        else tr("אין תוצאות", "No results")
         empty.visibility = if (loaded && shown.isEmpty()) View.VISIBLE else View.GONE
         adapter.notifyDataSetChanged()
         updateSelBar()
@@ -371,23 +374,23 @@ class GalleryScreen(
         return out
     }
 
-    private fun monthLabel(ym: Int) = "${MONTHS_HE[ym % 100 - 1]} ${ym / 100}"
+    private fun monthLabel(ym: Int) = "${monthName(ym % 100)} ${ym / 100}"
 
     /** "היום", "אתמול", "יום שלישי, 12 במרץ"; the year is in the month header above. */
     private fun dayLabel(day: Int, today: LocalDate): String {
         val d = LocalDate.of(day / 10000, day / 100 % 100, day % 100)
-        if (d == today) return "היום"
-        if (d == today.minusDays(1)) return "אתמול"
+        if (d == today) return tr("היום", "Today")
+        if (d == today.minusDays(1)) return tr("אתמול", "Yesterday")
         val name = when (d.dayOfWeek) {
-            DayOfWeek.SUNDAY -> "יום ראשון"
-            DayOfWeek.MONDAY -> "יום שני"
-            DayOfWeek.TUESDAY -> "יום שלישי"
-            DayOfWeek.WEDNESDAY -> "יום רביעי"
-            DayOfWeek.THURSDAY -> "יום חמישי"
-            DayOfWeek.FRIDAY -> "יום שישי"
-            else -> "שבת"
+            DayOfWeek.SUNDAY -> tr("יום ראשון", "Sunday")
+            DayOfWeek.MONDAY -> tr("יום שני", "Monday")
+            DayOfWeek.TUESDAY -> tr("יום שלישי", "Tuesday")
+            DayOfWeek.WEDNESDAY -> tr("יום רביעי", "Wednesday")
+            DayOfWeek.THURSDAY -> tr("יום חמישי", "Thursday")
+            DayOfWeek.FRIDAY -> tr("יום שישי", "Friday")
+            else -> tr("שבת", "Saturday")
         }
-        return "$name, ${d.dayOfMonth} ב${MONTHS_HE[d.monthValue - 1]}"
+        return tr("$name, ${d.dayOfMonth} ב${monthName(d.monthValue)}", "$name, ${d.dayOfMonth} ${monthName(d.monthValue)}")
     }
 
     /** Beside the fast-scroll handle: the month at that place, or the size when sorted by size. */
@@ -533,24 +536,24 @@ class GalleryScreen(
         val counts = all.filter { matches(it, checkYear = false) }.groupingBy { it.ym / 100 }.eachCount()
         val keys = listOf<Int?>(null) + counts.keys.sortedDescending()
         val labels = keys.map {
-            if (it == null) "כל השנים (${fmtCount(counts.values.sum())})" else "$it (${fmtCount(counts[it] ?: 0)})"
+            if (it == null) tr("כל השנים", "All years") + " (${fmtCount(counts.values.sum())})" else "$it (${fmtCount(counts[it] ?: 0)})"
         }
-        AlertDialog.Builder(a).setTitle("שנה")
+        AlertDialog.Builder(a).setTitle(tr("שנה", "Year"))
             .setItems(labels.toTypedArray()) { _, i -> year = keys[i]; refilter() }.show()
     }
 
     private fun pickType() {
-        AlertDialog.Builder(a).setTitle("סוג")
-            .setItems(arrayOf("תמונות וסרטונים", "רק תמונות", "רק סרטונים")) { _, i -> type = i; refilter() }.show()
+        AlertDialog.Builder(a).setTitle(tr("סוג", "Type"))
+            .setItems(TYPES) { _, i -> type = i; refilter() }.show()
     }
 
     private fun pickSrc() {
         val counts = all.filter { matches(it, checkSrc = false) }.groupingBy { it.src }.eachCount()
         val keys = listOf<Src?>(null) + lib.sources
         val labels = keys.map {
-            if (it == null) "כל המקורות (${fmtCount(counts.values.sum())})" else "${it.he} (${fmtCount(counts[it] ?: 0)})"
+            if (it == null) tr("כל המקורות", "All sources") + " (${fmtCount(counts.values.sum())})" else "${it.label} (${fmtCount(counts[it] ?: 0)})"
         }
-        AlertDialog.Builder(a).setTitle("מקור")
+        AlertDialog.Builder(a).setTitle(tr("מקור", "Source"))
             .setItems(labels.toTypedArray()) { _, i -> src = keys[i]; refilter() }.show()
     }
 
@@ -558,7 +561,7 @@ class GalleryScreen(
     private fun pickPlace() {
         val base = all.filter { matches(it, checkPlace = false) }
         val labels = PLACES.indices.map { p -> "${PLACES[p]} (${fmtCount(base.count { placeMatch(it, p) })})" }
-        AlertDialog.Builder(a).setTitle("מיקום")
+        AlertDialog.Builder(a).setTitle(tr("מיקום", "Location"))
             .setItems(labels.toTypedArray()) { _, i -> place = i; refilter() }.show()
     }
 
@@ -566,15 +569,15 @@ class GalleryScreen(
     private fun pickKind() {
         val base = all.filter { matches(it, checkKind = false) }
         if (all.none { it.kinds >= 0 }) {
-            AlertDialog.Builder(a).setTitle("מיון לפי תוכן")
-                .setMessage("כדי לסנן לפי אנשים, חיות, נוף, אוכל ומסמכים, האפליקציה צריכה קודם לעבור על התמונות. זה נעשה בטלפון עצמו, ובפעם הראשונה לוקח זמן.")
-                .setPositiveButton("להתחיל") { _, _ -> a.push(ContentScreen(a)) }
-                .setNegativeButton("לא עכשיו", null).show()
+            AlertDialog.Builder(a).setTitle(tr("מיון לפי תוכן", "Sort by content"))
+                .setMessage(tr("כדי לסנן לפי אנשים, בעלי חיים, נוף, אוכל ומסמכים צריך קודם למיין את התמונות. המיון נעשה בטלפון.", "To filter by people, animals, nature, food and documents, the photos need to be sorted first. It is done on the phone."))
+                .setPositiveButton(NEXT) { _, _ -> a.push(ContentScreen(a)) }
+                .setNegativeButton(NOT_NOW, null).show()
             return
         }
         val labels = Kind.CHOICES.map { (label, k) -> "$label (${fmtCount(base.count { Kind.matches(it.kinds, k) })})" } +
-            "מיון תמונות חדשות…"
-        AlertDialog.Builder(a).setTitle("תוכן")
+            tr("מיון תמונות חדשות", "Sort new photos")
+        AlertDialog.Builder(a).setTitle(tr("תוכן", "Content"))
             .setItems(labels.toTypedArray()) { _, i ->
                 if (i == Kind.CHOICES.size) a.push(ContentScreen(a)) else { kind = Kind.CHOICES[i].second; refilter() }
             }.show()
@@ -583,13 +586,13 @@ class GalleryScreen(
     /** The less used filters in one list; each line shows its current choice. */
     private fun pickMore() {
         val items = mutableListOf<Pair<String, () -> Unit>>(
-            "מיקום: ${PLACES[place]}" to { pickPlace() },
-            "סוג: ${typeChip.text.removeSuffix(" ▾")}" to { pickType() },
-            "מקור: ${src?.he ?: "כל המקורות"}" to { pickSrc() }
+            tr("מיקום: ", "Location: ") + PLACES[place] to { pickPlace() },
+            tr("סוג: ", "Type: ") + TYPES[type] to { pickType() },
+            tr("מקור: ", "Source: ") + (src?.label ?: tr("כל המקורות", "All sources")) to { pickSrc() }
         )
-        if (all.any { it.isWhatsApp }) items += "קבוצה בוואטסאפ: ${groupLabel(group)}" to { pickGroup() }
-        items += "סדר: ${if (bySize) "הגדולים קודם" else "לפי תאריך"}" to { pickSort() }
-        AlertDialog.Builder(a).setTitle("סינון")
+        if (all.any { it.isWhatsApp }) items += (tr("קבוצת וואטסאפ: ", "WhatsApp group: ") + groupLabel(group)) to { pickGroup() }
+        items += (tr("סדר: ", "Order: ") + if (bySize) tr("הגדולים קודם", "Largest first") else tr("לפי תאריך", "By date")) to { pickSort() }
+        AlertDialog.Builder(a).setTitle(tr("סינון", "Filters"))
             .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
     }
 
@@ -599,8 +602,8 @@ class GalleryScreen(
     }
 
     private fun groupLabel(g: String?) = when (g) {
-        null -> "כל הקבוצות"
-        "" -> "קבוצה לא ידועה"
+        null -> tr("כל הקבוצות", "All groups")
+        "" -> tr("קבוצה לא ידועה", "Unknown group")
         else -> g
     }
 
@@ -611,21 +614,21 @@ class GalleryScreen(
         val keys = listOf<String?>(null) + counts.keys.filter { it.isNotEmpty() }.sortedByDescending { counts[it] } +
             (if (counts.containsKey("")) listOf("") else emptyList())
         val labels = keys.map {
-            if (it == null) "כל הקבוצות" else "${groupLabel(it)} (${fmtCount(counts[it] ?: 0)})"
+            if (it == null) tr("כל הקבוצות", "All groups") else "${groupLabel(it)} (${fmtCount(counts[it] ?: 0)})"
         }
         if (counts.keys.none { it.isNotEmpty() }) {
-            AlertDialog.Builder(a).setTitle("קבוצה בוואטסאפ")
-                .setMessage("עדיין לא תויגו קבוצות. איך מתייגים: מסך וואטסאפ ← „תיוג לפי קבוצה“.")
-                .setPositiveButton("אישור", null).show()
+            AlertDialog.Builder(a).setTitle(tr("קבוצת וואטסאפ", "WhatsApp group"))
+                .setMessage(tr("עוד לא תויגו קבוצות. מתייגים בניהול ← וואטסאפ ← „לפי קבוצה“.", "No groups are tagged yet. Tag them in Manage → WhatsApp → \"By group\"."))
+                .setPositiveButton(OK, null).show()
             return
         }
-        AlertDialog.Builder(a).setTitle("קבוצה בוואטסאפ")
+        AlertDialog.Builder(a).setTitle(tr("קבוצת וואטסאפ", "WhatsApp group"))
             .setItems(labels.toTypedArray()) { _, i -> group = keys[i]; refilter() }.show()
     }
 
     private fun pickSort() {
-        AlertDialog.Builder(a).setTitle("סדר")
-            .setItems(arrayOf("לפי תאריך (מחולק לחודשים)", "הגדולים קודם")) { _, i -> bySize = i == 1; refilter() }.show()
+        AlertDialog.Builder(a).setTitle(tr("סדר", "Order"))
+            .setItems(arrayOf(tr("לפי תאריך", "By date"), tr("הגדולים קודם", "Largest first"))) { _, i -> bySize = i == 1; refilter() }.show()
     }
 
     // ---- selection ----
@@ -657,7 +660,8 @@ class GalleryScreen(
         val on = items.any { !it.favorite }
         a.async({ a.archive.setFavorite(items, on) }) {
             for (m in items) m.favorite = on
-            a.toast(if (on) "נוספו למועדפים: ${fmtCount(items.size)}" else "הוסרו מהמועדפים: ${fmtCount(items.size)}")
+            a.toast(if (on) tr("${nItems(items.size)} נוספו למועדפים", "${nItems(items.size)} added to favorites")
+                else tr("${nItems(items.size)} הוסרו מהמועדפים", "${nItems(items.size)} removed from favorites"))
             endSelection()
             load(quiet = true)
         }
@@ -672,8 +676,10 @@ class GalleryScreen(
 
     private fun updateSelBar() {
         selBar.visibility = if (selecting) View.VISIBLE else View.GONE
-        if (selecting) favBtn.text = if (selected.values.all { it.favorite }) "♥" else "♡"
-        selInfo.text = "נבחרו ${fmtCount(selected.size)} · ${fmtSize(selected.values.sumOf { it.size })}"
+        if (selecting) favBtn.setIcon(
+            if (selected.values.all { it.favorite }) R.drawable.ic_heart else R.drawable.ic_heart_off, tr("מועדפים", "Favorite")
+        )
+        selInfo.text = tr("${fmtCount(selected.size)} נבחרו", "${fmtCount(selected.size)} selected") + " · ${fmtSize(selected.values.sumOf { it.size })}"
     }
 
     private fun confirmDelete() {
@@ -681,24 +687,26 @@ class GalleryScreen(
         if (items.isEmpty()) return
         val inChats = items.count { it.twins.isNotEmpty() }
         val twins = if (inChats == 0) "" else
-            "\n\nל-${fmtCount(inChats)} מהם יש עותק גם בתיקיית וואטסאפ. הוא יימחק יחד איתם, ובצ'אט הם יופיעו מטושטשים."
-        AlertDialog.Builder(a)
-            .setTitle("מחיקה")
-            .setMessage(
-                "להעביר ${fmtCount(items.size)} פריטים (${fmtSize(items.sumOf { it.size })}) לסל המחזור?\n\n" +
-                    "הם יימחקו סופית אחרי ${Archive.TRASH_DAYS} יום, ועד אז אפשר לשחזר אותם בהגדרות. " +
-                    "כדי לפנות את המקום מיד: הגדרות ← ריקון סל המחזור." + twins
+            tr(
+                "\n\nל-${fmtCount(inChats)} מהם יש עותק בוואטסאפ. גם הוא יימחק, והם יופיעו מטושטשים בצ'אט.",
+                "\n\n${fmtCount(inChats)} of them have a copy in WhatsApp. It is deleted too, and they will look blurred in the chat."
             )
-            .setPositiveButton("מחיקה") { _, _ -> delete(items) }
-            .setNegativeButton("ביטול", null)
+        AlertDialog.Builder(a)
+            .setTitle(tr("להעביר ${nItems(items.size)} לאשפה?", "Move ${nItems(items.size)} to the trash?"))
+            .setMessage(
+                tr("יימחקו לתמיד אחרי ${Archive.TRASH_DAYS} יום. עד אז אפשר לשחזר מהאשפה.",
+                    "Deleted forever after ${Archive.TRASH_DAYS} days. Until then you can restore from the trash.") + twins
+            )
+            .setPositiveButton(tr("העברה לאשפה", "Move to trash")) { _, _ -> delete(items) }
+            .setNegativeButton(CANCEL, null)
             .show()
     }
 
     private fun delete(items: List<MediaItem>) {
-        subtitle.text = "מוחק…"
+        subtitle.text = tr("מוחק…", "Deleting…")
         a.async({ a.archive.trash(items) }) { n ->
             a.rescan(items.flatMap { it.allPaths() })
-            a.toast("${fmtCount(n)} פריטים הועברו לסל המחזור")
+            a.toast(tr("${nItems(n)} הועברו לאשפה", "${nItems(n)} moved to the trash"))
             endSelection()
             removeGone(items)
         }
@@ -771,7 +779,7 @@ class GalleryScreen(
             action.text = if (allOn) "✓" else ""
             action.background = if (allOn) roundRect(pal.accentFill, a.dp(12f))
             else roundRect(Color.TRANSPARENT, a.dp(12f), pal.muted, a.dpi(2))
-            area.contentDescription = "בחירת ${h.label}"
+            area.contentDescription = tr("בחירת ${h.label}", "Select ${h.label}")
             area.setOnClickListener { toggleGroup(h.items, !allOn) }
         }
     }

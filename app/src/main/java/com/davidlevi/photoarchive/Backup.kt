@@ -167,7 +167,13 @@ class BackupConfig(ctx: Context) {
     }
 
     companion object {
-        val DELETE_MODES = arrayOf("כבוי", "קבוצות וואטסאפ שבוחרים", "כל התמונות והסרטונים של וואטסאפ", "הכול (גם הארכיון), חוץ ממועדפים")
+        /** Shown texts, by [deleteMode]. */
+        val DELETE_MODES: Array<String> get() = arrayOf(
+            tr("כבוי", "Off"),
+            tr("קבוצות נבחרות בוואטסאפ", "Chosen WhatsApp groups"),
+            tr("כל המדיה מוואטסאפ", "All WhatsApp media"),
+            tr("הכול, כולל הארכיון, חוץ ממועדפים", "Everything, including the archive, except favorites")
+        )
 
         /** Folder names can't hold \ / : * ? " < > |. */
         fun cleanName(s: String) = s.replace(Regex("[\\\\/:*?\"<>|]"), "").trim().trimEnd('.')
@@ -284,7 +290,7 @@ object Backup {
         val id = UUID.randomUUID().toString()
         t.mkdirs("$name/.meta")
         t.writeText(path, id)
-        if (t.readText(path)?.trim() != id) error("אין אפשרות לכתוב בתיקיית הגיבוי")
+        if (t.readText(path)?.trim() != id) error(tr("אי אפשר לכתוב בתיקיית הגיבוי.", "Can't write to the backup folder."))
         val key = "dest-$id"
         // A folder this phone already backed up to before ids existed keeps its log.
         val old = File(archive.root, ".backup-$legacy.json")
@@ -383,7 +389,10 @@ object Backup {
             } catch (x: Stopped) {
                 throw x
             } catch (x: Exception) {
-                if (!t.alive()) error("החיבור ל${t.label} נותק באמצע הבדיקה." + (if (deep) " בפעם הבאה היא תמשיך מאותה נקודה." else ""))
+                if (!t.alive()) error(
+                    tr("החיבור ל${t.label} נותק באמצע הבדיקה.", "The connection to ${t.label} was lost during the check.") +
+                        (if (deep) tr(" בפעם הבאה הבדיקה תמשיך מאותה נקודה.", " Next time it goes on from the same point.") else "")
+                )
                 Found.DIFFERENT // it is there, but can't be read
             }
             var found = compare(if (whole) f else null)
@@ -483,7 +492,10 @@ object Backup {
         val out = ArrayList<Item>()
         archive.ensure()
         // A memory card that is out would look like an archive with nothing left to back up.
-        if (!archive.root.isDirectory) error("אין גישה לתיקיית הארכיון. אם היא בכרטיס זיכרון – האם הוא בטלפון?")
+        if (!archive.root.isDirectory) error(tr(
+            "אין גישה לתיקיית הארכיון. אם היא בכרטיס זיכרון, בדקו שהוא בטלפון.",
+            "Can't reach the archive folder. If it is on a memory card, check that the card is in the phone."
+        ))
         // First, so a long photo backup never keeps the chats waiting. ".tmp" is a copy that never finished.
         archive.waBackupDir.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile }.forEach { f ->
             out += Item(f, f.length(), null, first = true) {
@@ -560,7 +572,11 @@ object Backup {
         val deletedPaths = ArrayList<String>()
 
         /** "3 קבצים לא הועתקו (a.jpg, b.mp4…)" */
-        fun failedText(): String = "${fmtCount(failed)} קבצים לא הועתקו (${failedNames.joinToString(", ")}${if (failed > failedNames.size) "…" else ""})"
+        fun failedText(): String {
+            val names = failedNames.joinToString(", ") + if (failed > failedNames.size) "…" else ""
+            return if (failed == 1) tr("קובץ אחד לא הועתק ($names)", "1 file wasn't copied ($names)")
+            else tr("${fmtCount(failed)} קבצים לא הועתקו ($names)", "${fmtCount(failed)} files weren't copied ($names)")
+        }
     }
 
     /** Remembers a run that went over everything. Files that couldn't be copied are counted, not hidden. */
@@ -665,11 +681,17 @@ object Backup {
             if (e != null) {
                 // One bad file must not stop the others; a lost connection or a full target must.
                 val reason = if (!t.alive()) {
-                    "ההעתקה נעצרה כי החיבור ל${t.label} נותק. בפעם הבאה היא תמשיך מאותה נקודה."
+                    tr(
+                        "החיבור ל${t.label} נותק. הגיבוי ימשיך בפעם הבאה מאותה נקודה.",
+                        "The connection to ${t.label} was lost. The backup goes on from the same point next time."
+                    )
                 } else {
                     val free = t.free()
                     if (free in 0 until minOf(it.size, FAT32_MAX) + room) {
-                        "ההעתקה נעצרה כי כמעט נגמר המקום הפנוי ב${t.label} (נשארו ${fmtSize(free)})."
+                        tr(
+                            "הגיבוי נעצר כי אין מספיק מקום פנוי ב${t.label} (נשארו ${fmtSize(free)}).",
+                            "The backup stopped: not enough free space on ${t.label} (${fmtSize(free)} left)."
+                        )
                     } else null
                 }
                 if (reason != null) {

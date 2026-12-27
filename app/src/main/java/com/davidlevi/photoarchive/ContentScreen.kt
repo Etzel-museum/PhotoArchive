@@ -10,30 +10,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Results are saved as it goes, so stopping (or the app closing) loses at most the last few.
  */
 class ContentScreen(a: MainActivity) : Screen(a) {
-    private val status = a.label("סופר תמונות…", 16f, pal.text)
+    private val status = a.label(tr("בודק…", "Checking…"), 16f, pal.text)
     private val bar = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply { visibility = View.GONE }
-    private val btn = a.button("התחלה", pal, pal.accentFill) { if (running) stop.set(true) else start() }
+    private val btn = a.button(tr("התחלה", "Start"), pal, pal.accentFill) { if (running) stop.set(true) else start() }
     private var todo: List<MediaItem> = emptyList()
     private var running = false
     private val stop = AtomicBoolean(false)
     override val view: View
 
     init {
-        val (v, body) = a.page("מיון לפי תוכן")
+        val (v, body) = a.page(tr("מיון לפי תוכן", "Sort by content"))
         view = v
         body.addView(a.card().apply {
             addView(status)
             addView(bar, lp(MATCH, WRAP).apply { topMargin = a.dpi(10) })
         })
-        body.addView(a.label(
-            "האפליקציה מזהה בכל תמונה אנשים, חיות, נוף, אוכל ומסמכים, כדי שאפשר יהיה לסנן לפיהם ב„התמונות שלי“ " +
-                "(הכפתור „כל התוכן“). הזיהוי נעשה בטלפון עצמו – התמונות לא נשלחות לשום מקום.\n\n" +
-                "בפעם הראשונה זה לוקח זמן, ועדיף להשאיר את הטלפון בטעינה עם המסך פתוח. " +
-                "אפשר לעצור באמצע ולהמשיך אחר כך מאותה נקודה. בפעמים הבאות מנותחות רק תמונות חדשות.\n\n" +
-                "הזיהוי לא מושלם: חלק מהתמונות ימוינו לא נכון. בסרטונים נבדקת רק התמונה הראשונה.",
-            14f, pal.muted
-        ), lp(MATCH, WRAP).apply { topMargin = a.dpi(12) })
         body.addView(btn, lp(MATCH, WRAP).apply { topMargin = a.dpi(16) })
+        body.addView(a.note(tr(
+            "התמונות ממוינות לאנשים, בעלי חיים, נוף, אוכל ומסמכים. המיון נעשה בטלפון, והתמונות לא נשלחות לשום מקום.\n\n" +
+                "בזמן המיון המסך נשאר דלוק. אפשר לעצור ולהמשיך בפעם אחרת. ייתכנו טעויות בזיהוי, ובסרטונים נבדקת רק התמונה הראשונה.",
+            "Photos are sorted into people, animals, nature, food and documents. It is done on the phone, and your photos aren't sent anywhere.\n\n" +
+                "The screen stays on while sorting. You can stop and go on another time. Some photos may be sorted wrongly, and only the first frame of a video is checked."
+        )))
         btn.visibility = View.GONE
         count()
     }
@@ -45,12 +43,12 @@ class ContentScreen(a: MainActivity) : Screen(a) {
         }) { list ->
             todo = list
             if (list.isEmpty()) {
-                status.text = "כל התמונות והסרטונים כבר מוינו."
+                status.text = tr("כל התמונות והסרטונים מוינו", "All photos and videos are sorted")
                 return@async
             }
             // Roughly a quarter of a second per photo on a mid-range phone.
             val minutes = (list.size / 240).coerceAtLeast(1)
-            status.text = "${fmtCount(list.size)} תמונות וסרטונים עוד לא מוינו.\nזמן משוער: כ-${fmtCount(minutes)} דקות."
+            status.text = tr("${nItems(list.size)} למיון\nזמן משוער: ${fmtCount(minutes)} דק׳", "${nItems(list.size)} to sort\nAbout ${fmtCount(minutes)} min")
             btn.visibility = View.VISIBLE
         }
     }
@@ -58,7 +56,7 @@ class ContentScreen(a: MainActivity) : Screen(a) {
     private fun start() {
         running = true
         stop.set(false)
-        btn.text = "עצירה"
+        btn.text = tr("עצירה", "Stop")
         bar.max = todo.size
         bar.progress = 0
         bar.visibility = View.VISIBLE
@@ -89,7 +87,7 @@ class ContentScreen(a: MainActivity) : Screen(a) {
                             val d = done
                             a.post {
                                 bar.progress = d
-                                status.text = "ממיין… ${fmtCount(d)} מתוך ${fmtCount(list.size)}"
+                                status.text = tr("ממיין: ${fmtCount(d)} מתוך ${fmtCount(list.size)}", "Sorting: ${fmtCount(d)} of ${fmtCount(list.size)}")
                             }
                         }
                     }
@@ -104,17 +102,19 @@ class ContentScreen(a: MainActivity) : Screen(a) {
             running = false
             a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             bar.visibility = View.GONE
-            btn.text = "המשך"
+            btn.text = tr("המשך", "Continue")
             if (broken) {
-                status.text = "הזיהוי הפסיק לעבוד אחרי ${fmtCount(done)} מתוך ${fmtCount(list.size)}. מה שמוין נשמר. " +
-                    "כדאי לסגור את האפליקציה, לפתוח אותה שוב ולהמשיך."
+                status.text = tr(
+                    "המיון נעצר אחרי ${fmtCount(done)} מתוך ${fmtCount(list.size)}. סגרו את האפליקציה, פתחו אותה שוב והמשיכו מכאן.",
+                    "Sorting stopped after ${fmtCount(done)} of ${fmtCount(list.size)}. Close the app, open it again and continue from here."
+                )
                 todo = list.drop(done)
             } else if (done >= list.size) {
-                a.toast("המיון הסתיים")
+                a.toast(tr("המיון הסתיים", "Sorting complete"))
                 btn.visibility = View.GONE
-                status.text = "כל התמונות והסרטונים מוינו. אפשר לסנן לפיהם ב„התמונות שלי“."
+                status.text = tr("כל התמונות והסרטונים מוינו", "All photos and videos are sorted")
             } else {
-                status.text = "נעצר אחרי ${fmtCount(done)} מתוך ${fmtCount(list.size)}. אפשר להמשיך מתי שרוצים."
+                status.text = tr("מוינו ${fmtCount(done)} מתוך ${fmtCount(list.size)}", "Sorted ${fmtCount(done)} of ${fmtCount(list.size)}")
                 todo = list.drop(done)
             }
         }

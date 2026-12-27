@@ -29,7 +29,7 @@ class JobService : Service() {
         if (intent?.action == ACTION_STOP_JOB) {
             cancel?.set(true)
             if (running) {
-                text = "עוצר…"
+                text = tr("עוצר…", "Stopping…")
                 notifyNow(this)
             } else {
                 stopSelf(startId)
@@ -79,7 +79,7 @@ class JobService : Service() {
         /** The service showed its notification. Before that it must not be stopped: Android closes the app for it. */
         @Volatile private var started = false
         @Volatile private var title = ""
-        @Volatile private var text = "מתחיל…"
+        @Volatile private var text = ""
         @Volatile private var done = 0
         @Volatile private var total = 0
         @Volatile private var cancel: AtomicBoolean? = null
@@ -87,9 +87,9 @@ class JobService : Service() {
 
         private fun channels(ctx: Context) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "פעולות ארוכות (גיבוי, העברה)", NotificationManager.IMPORTANCE_LOW))
-            nm.createNotificationChannel(NotificationChannel(CHANNEL_DONE, "סיום פעולה ארוכה", NotificationManager.IMPORTANCE_DEFAULT))
-            nm.createNotificationChannel(NotificationChannel(CHANNEL_LATE, "תזכורת כשאין גיבוי הרבה זמן", NotificationManager.IMPORTANCE_DEFAULT))
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, tr("פעולות ברקע", "Background activity"), NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel(CHANNEL_DONE, tr("סיום פעולה", "Finished activity"), NotificationManager.IMPORTANCE_DEFAULT))
+            nm.createNotificationChannel(NotificationChannel(CHANNEL_LATE, tr("תזכורות גיבוי", "Backup reminders"), NotificationManager.IMPORTANCE_DEFAULT))
         }
 
         /** A reminder that opens the app. False if notifications are turned off for it. */
@@ -121,7 +121,7 @@ class JobService : Service() {
             val b = Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_photos)
                 .setContentTitle(title)
-                .setContentText(if (total > 0) "$text: ${fmtCount(done)} מתוך ${fmtCount(total)}" else text)
+                .setContentText(if (total > 0) tr("$text: ${fmtCount(done)} מתוך ${fmtCount(total)}", "$text: ${fmtCount(done)} of ${fmtCount(total)}") else text)
                 .setProgress(total, done, total == 0)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -131,7 +131,7 @@ class JobService : Service() {
                     ctx, 1, Intent(ctx, JobService::class.java).setAction(ACTION_STOP_JOB),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
-                b.addAction(Notification.Action.Builder(null, "עצירה", stop).build())
+                b.addAction(Notification.Action.Builder(null, tr("עצירה", "Stop"), stop).build())
             }
             return b.build()
         }
@@ -144,7 +144,7 @@ class JobService : Service() {
         /** Called when a job with a progress window starts (from the screen, while the app is in front). */
         fun start(ctx: Context, jobTitle: String, stop: AtomicBoolean?) {
             title = jobTitle
-            text = "מתחיל…"
+            text = tr("מתחיל…", "Starting…")
             done = 0
             total = 0
             cancel = stop
@@ -180,8 +180,8 @@ class JobService : Service() {
                     ID_DONE,
                     Notification.Builder(ctx, CHANNEL_DONE)
                         .setSmallIcon(R.drawable.ic_photos)
-                        .setContentTitle(if (error == null) "$title – הסתיים" else "$title – לא הושלם")
-                        .setContentText(error ?: if (hasSummary) "לחיצה פותחת את הסיכום" else "לחיצה פותחת את האפליקציה")
+                        .setContentTitle(if (error == null) tr("$title: הסתיים", "$title: done") else tr("$title: לא הושלם", "$title: not completed"))
+                        .setContentText(error ?: if (hasSummary) tr("לחיצה פותחת את הסיכום", "Tap to see the summary") else tr("לחיצה פותחת את האפליקציה", "Tap to open the app"))
                         .setAutoCancel(true)
                         .setContentIntent(openApp(ctx))
                         .build()

@@ -374,7 +374,7 @@ class SmbTarget private constructor(
         )
         return object : PartFile {
             override fun write(at: Long, buf: ByteArray, n: Int) {
-                if (file.write(buf, at, 0, n) != n.toLong()) throw IOException("הכתיבה למחשב נקטעה")
+                if (file.write(buf, at, 0, n) != n.toLong()) throw IOException(tr("הכתיבה למחשב נקטעה", "Writing to the PC was interrupted"))
             }
             override fun read(at: Long, buf: ByteArray, off: Int, n: Int): Int = file.read(buf, at, off, n)
             override fun flush() = file.flush()
@@ -489,7 +489,10 @@ class SmbTarget private constructor(
          */
         fun openSaved(ctx: Context, cfg: BackupConfig, auto: Boolean = false): SmbTarget {
             val pw = cfg.password
-                ?: error("צריך להזין שוב את סיסמת המחשב: בגיבוי ← „שינוי פרטי החיבור“.")
+                ?: error(tr(
+                    "צריך להזין שוב את סיסמת המחשב: גיבוי ← „פרטי החיבור“.",
+                    "Enter the PC password again: Backup → \"Connection details\"."
+                ))
             val guid = cfg.pcGuid
             fun found(t: SmbTarget): SmbTarget {
                 Lan.netOf(ctx, t.address)?.let { cfg.pcNet = it }
@@ -516,27 +519,42 @@ class SmbTarget private constructor(
                 return found(t)
             }
             error(
-                if (Lan.localNets(ctx).isEmpty()) "הטלפון לא מחובר לשום רשת עם המחשב (WiFi, נקודה חמה או כבל USB)."
-                else "המחשב של הגיבוי לא נמצא ברשת. האם הוא דלוק ומחובר לאותה רשת כמו הטלפון? ברשת חדשה צריך לסמן אותה במחשב כ„רשת פרטית“."
+                if (Lan.localNets(ctx).isEmpty()) tr(
+                    "הטלפון לא מחובר למחשב (WiFi, נקודה חמה או כבל USB).",
+                    "The phone isn't connected to the PC (WiFi, hotspot or USB cable)."
+                )
+                else tr(
+                    "המחשב לא נמצא. בדקו שהוא דלוק ומחובר לאותה רשת כמו הטלפון. ברשת חדשה צריך לבחור במחשב „רשת פרטית“.",
+                    "The PC wasn't found. Check that it is on and connected to the same network as the phone. On a new network, choose \"Private network\" on the PC."
+                )
             )
         }
 
         /** Opens the share; throws with a message meant for the user if it can't. */
         fun open(ctx: Context, host: String, shareName: String, user: String, password: String): SmbTarget {
             val addr = Lan.resolveLocal(ctx, host)
-                ?: error("המחשב „$host“ לא נמצא ברשת שהטלפון מחובר אליה (WiFi, נקודה חמה או כבל USB). האפליקציה מתחברת רק למחשב שנמצא איתו באותה רשת.")
+                ?: error(tr(
+                    "המחשב „$host“ לא נמצא ברשת של הטלפון. האפליקציה מתחברת רק למחשב שנמצא באותה רשת (WiFi, נקודה חמה או כבל USB).",
+                    "The PC \"$host\" isn't on the phone's network. The app connects only to a PC on the same network (WiFi, hotspot or USB cable)."
+                ))
             val client = SMBClient(config())
             try {
                 val conn = runCatching { client.connect(addr.hostAddress) }.getOrElse {
-                    error("אין חיבור למחשב ${addr.hostAddress}. האם הוא דלוק ומחובר לאותה רשת?")
+                    error(tr(
+                        "אין חיבור למחשב ${addr.hostAddress}. בדקו שהוא דלוק ומחובר לאותה רשת.",
+                        "Can't connect to the PC ${addr.hostAddress}. Check that it is on and connected to the same network."
+                    ))
                 }
                 val (u, domain) = if ('\\' in user) user.substringAfter('\\') to user.substringBefore('\\') else user to null
                 val session = runCatching { conn.authenticate(AuthenticationContext(u, password.toCharArray(), domain)) }
-                    .getOrElse { conn.close(); error("שם המשתמש או הסיסמה של המחשב לא נכונים.") }
+                    .getOrElse { conn.close(); error(tr("שם המשתמש או הסיסמה של המחשב שגויים.", "Wrong PC user name or password.")) }
                 val share = runCatching { session.connectShare(shareName) as DiskShare }
-                    .getOrElse { session.close(); conn.close(); error("לא נמצאה במחשב תיקייה משותפת בשם „$shareName“, או שאין למשתמש הרשאה אליה.") }
+                    .getOrElse { session.close(); conn.close(); error(tr(
+                        "לא נמצאה במחשב תיקייה משותפת בשם „$shareName“, או שאין למשתמש הרשאה אליה.",
+                        "The PC has no shared folder named \"$shareName\", or this user has no access to it."
+                    )) }
                 val guid = runCatching { conn.connectionContext.serverGuid?.toString() }.getOrNull() ?: ""
-                return SmbTarget(client, conn, session, share, "המחשב (${addr.hostAddress})", addr.hostAddress, guid)
+                return SmbTarget(client, conn, session, share, tr("מחשב (${addr.hostAddress})", "the PC (${addr.hostAddress})"), addr.hostAddress, guid)
             } catch (e: Exception) {
                 client.close()
                 throw e

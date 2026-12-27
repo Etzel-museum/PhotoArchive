@@ -11,9 +11,9 @@ class RootScreen(a: MainActivity) : Screen(a) {
     private class Tab(val title: String, val icon: Int, val make: () -> Screen)
 
     private val tabs = listOf(
-        Tab("תמונות", R.drawable.ic_photos) { GalleryScreen(a, ArchiveLibrary(a), root = true) },
-        Tab("מועדפים", R.drawable.ic_heart) { GalleryScreen(a, FavoritesLibrary(a), root = true) },
-        Tab("ניהול", R.drawable.ic_manage) { HomeScreen(a) }
+        Tab(tr("תמונות", "Photos"), R.drawable.ic_photos) { GalleryScreen(a, ArchiveLibrary(a), root = true) },
+        Tab(tr("מועדפים", "Favorites"), R.drawable.ic_heart) { GalleryScreen(a, FavoritesLibrary(a), root = true) },
+        Tab(tr("ניהול", "Manage"), R.drawable.ic_manage) { HomeScreen(a) }
     )
     private val screens = arrayOfNulls<Screen>(tabs.size)
     private val first = if (a.archive.startOnManage) MANAGE else 0

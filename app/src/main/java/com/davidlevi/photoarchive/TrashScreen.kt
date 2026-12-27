@@ -22,13 +22,17 @@ class TrashScreen(a: MainActivity) : Screen(a) {
     private val span = 3
     private val cellPx = a.resources.displayMetrics.widthPixels / span
 
-    private val info = a.label("טוען…", 15f, pal.text2)
+    private val info = a.label(tr("טוען…", "Loading…"), 15f, pal.text2)
     private val allBtn = a.label("", 15f, pal.accent, bold = true).apply {
         setPadding(a.dpi(10), a.dpi(6), a.dpi(10), a.dpi(6))
         setOnClickListener { toggleAll() }
     }
-    private val restoreBtn = a.button("שחזור", pal, pal.accentFill) { restore() }
-    private val deleteBtn = a.button("מחיקה לצמיתות", pal, pal.dangerFill) { confirmDelete() }
+    private val emptyBtn = a.label(tr("ריקון האשפה", "Empty trash"), 15f, pal.accent, bold = true).apply {
+        setPadding(a.dpi(10), a.dpi(6), a.dpi(10), a.dpi(6))
+        setOnClickListener { confirmEmpty() }
+    }
+    private val restoreBtn = a.button(tr("שחזור", "Restore"), pal, pal.accentFill) { restore() }
+    private val deleteBtn = a.button(tr("מחיקה לתמיד", "Delete forever"), pal, pal.dangerFill) { confirmDelete() }
     private val bar = a.hbox().apply {
         setBackgroundColor(pal.card)
         setPadding(a.dpi(16), a.dpi(10), a.dpi(16), a.dpi(12))
@@ -39,7 +43,7 @@ class TrashScreen(a: MainActivity) : Screen(a) {
     private val adapter = Adapter()
 
     override val view: View = a.vbox().apply {
-        addView(a.topBar("סל המחזור"))
+        addView(a.topBar(tr("אשפה", "Trash")).apply { addView(emptyBtn) })
         addView(a.hbox().apply {
             setPaddingRelative(a.dpi(16), 0, a.dpi(8), a.dpi(8))
             addView(info, lp(0, WRAP, 1f))
@@ -78,14 +82,18 @@ class TrashScreen(a: MainActivity) : Screen(a) {
     private fun refresh() {
         val sel = chosen()
         info.text = when {
-            !loaded -> "טוען…"
-            items.isEmpty() -> "סל המחזור ריק."
-            sel.isEmpty() -> "נגיעה בתמונה בוחרת אותה, לחיצה ארוכה מציגה אותה בגדול."
-            else -> "נבחרו ${fmtCount(sel.size)} מתוך ${fmtCount(items.size)} · ${fmtSize(sel.sumOf { it.item.size })}"
+            !loaded -> tr("טוען…", "Loading…")
+            items.isEmpty() -> tr("האשפה ריקה", "The trash is empty")
+            sel.isEmpty() -> tr(
+                "פריטים נמחקים לתמיד אחרי ${Archive.TRASH_DAYS} יום. לחיצה ארוכה פותחת פריט.",
+                "Items are deleted forever after ${Archive.TRASH_DAYS} days. Touch and hold to open an item."
+            )
+            else -> tr("${fmtCount(sel.size)} נבחרו", "${fmtCount(sel.size)} selected") + " · ${fmtSize(sel.sumOf { it.item.size })}"
         }
         allBtn.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
-        allBtn.text = if (items.isNotEmpty() && sel.size == items.size) "ביטול הבחירה" else "בחר הכול"
+        allBtn.text = if (items.isNotEmpty() && sel.size == items.size) tr("ביטול הבחירה", "Deselect all") else tr("בחירת הכול", "Select all")
         bar.visibility = if (sel.isEmpty()) View.GONE else View.VISIBLE
+        emptyBtn.visibility = if (items.isEmpty() || sel.isNotEmpty()) View.GONE else View.VISIBLE
         adapter.notifyDataSetChanged()
     }
 
@@ -102,11 +110,14 @@ class TrashScreen(a: MainActivity) : Screen(a) {
     private fun restore() {
         val names = chosen().mapTo(HashSet()) { it.name }
         if (names.isEmpty()) return
-        a.waiting("משחזר…", { a.archive.restore(names) }) { paths ->
+        a.waiting(tr("משחזר…", "Restoring…"), { a.archive.restore(names) }) { paths ->
             a.rescan(paths)
             a.toast(
-                if (paths.size == names.size) "שוחזרו ${fmtCount(paths.size)} פריטים"
-                else "שוחזרו ${fmtCount(paths.size)} מתוך ${fmtCount(names.size)} פריטים. השאר נשארו בסל המחזור."
+                if (paths.size == names.size) tr("${nItems(paths.size)} שוחזרו", "${nItems(paths.size)} restored")
+                else tr(
+                    "שוחזרו ${fmtCount(paths.size)} מתוך ${fmtCount(names.size)}. השאר נשארו באשפה.",
+                    "${fmtCount(paths.size)} of ${fmtCount(names.size)} restored. The rest stay in the trash."
+                )
             )
             selected.clear()
             load()
@@ -117,22 +128,47 @@ class TrashScreen(a: MainActivity) : Screen(a) {
         val sel = chosen()
         if (sel.isEmpty()) return
         AlertDialog.Builder(a)
-            .setTitle("מחיקה לצמיתות")
-            .setMessage("${fmtCount(sel.size)} פריטים (${fmtSize(sel.sumOf { it.item.size })}) יימחקו לצמיתות. אי אפשר לבטל את זה.")
-            .setPositiveButton("מחיקה לצמיתות") { _, _ ->
-                a.waiting("מוחק…", { a.archive.deleteTrashed(sel.mapTo(HashSet()) { it.name }) }) { n ->
-                    a.toast("נמחקו ${fmtCount(n)} פריטים")
+            .setTitle(tr("למחוק לתמיד?", "Delete forever?"))
+            .setMessage(tr(
+                "${nItems(sel.size)} (${fmtSize(sel.sumOf { it.item.size })}) יימחקו מהטלפון. אי אפשר לשחזר אותם אחר כך.",
+                "${nItems(sel.size)} (${fmtSize(sel.sumOf { it.item.size })}) will be deleted from the phone. They can't be restored afterwards."
+            ))
+            .setPositiveButton(tr("מחיקה לתמיד", "Delete forever")) { _, _ ->
+                a.waiting(tr("מוחק…", "Deleting…"), { a.archive.deleteTrashed(sel.mapTo(HashSet()) { it.name }) }) { n ->
+                    a.toast(tr("${nItems(n)} נמחקו לתמיד", "${nItems(n)} deleted forever"))
                     selected.clear()
                     load()
                 }
             }
-            .setNegativeButton("ביטול", null)
+            .setNegativeButton(CANCEL, null)
             .show()
+    }
+
+    /** Counted from the files themselves, so what the message says is exactly what goes. */
+    private fun confirmEmpty() {
+        a.async({ a.archive.trashInfo() }) { t ->
+            if (t.count == 0) return@async
+            AlertDialog.Builder(a)
+                .setTitle(tr("לרוקן את האשפה?", "Empty the trash?"))
+                .setMessage(tr(
+                    "${nItems(t.count)} (${fmtSize(t.bytes)}) יימחקו מהטלפון. אי אפשר לשחזר אותם אחר כך.",
+                    "${nItems(t.count)} (${fmtSize(t.bytes)}) will be deleted from the phone. They can't be restored afterwards."
+                ))
+                .setPositiveButton(tr("ריקון", "Empty")) { _, _ ->
+                    a.waiting(tr("מוחק…", "Deleting…"), { a.archive.emptyTrash() }) {
+                        a.toast(tr("האשפה רוקנה", "The trash is empty"))
+                        selected.clear()
+                        load()
+                    }
+                }
+                .setNegativeButton(CANCEL, null)
+                .show()
+        }
     }
 
     private fun daysLeft(t: Archive.Trashed): String {
         val left = Archive.TRASH_DAYS - ((System.currentTimeMillis() - t.deletedAt) / 86_400_000L).toInt()
-        return if (left <= 1) "יום אחרון" else "עוד $left ימים"
+        return if (left <= 1) tr("יום אחרון", "Last day") else tr("$left ימים", "$left days")
     }
 
     private inner class Adapter : RecyclerView.Adapter<Cell>() {

@@ -48,7 +48,7 @@ object Updater {
             val c = open("version.json")
             try { c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) } } finally { c.disconnect() }
         } catch (e: IOException) {
-            error("לא הצלחתי להתחבר. בדקו שיש אינטרנט ונסו שוב.")
+            error(tr("אין חיבור לאינטרנט. נסו שוב מאוחר יותר.", "No internet connection. Try again later."))
         }
         val o = JSONObject(text)
         val files = o.getJSONObject("files")
@@ -67,7 +67,7 @@ object Updater {
         dir(ctx).deleteRecursively()
         dir(ctx).mkdirs()
         // The installer needs room for its own copy as well.
-        if (ctx.cacheDir.usableSpace < r.size * 3) error("אין מספיק מקום פנוי בטלפון לעדכון.")
+        if (ctx.cacheDir.usableSpace < r.size * 3) error(tr("אין בטלפון מספיק מקום לעדכון.", "Not enough space on the phone for the update."))
         val part = File(dir(ctx), "update.part")
         val md = MessageDigest.getInstance("SHA-256")
         var done = 0L
@@ -94,11 +94,11 @@ object Updater {
                 c.disconnect()
             }
         } catch (e: IOException) {
-            error("ההורדה נקטעה. בדקו שיש אינטרנט ונסו שוב.")
+            error(tr("ההורדה נקטעה. בדקו את החיבור לאינטרנט ונסו שוב.", "The download was interrupted. Check your internet connection and try again."))
         }
         if (done != r.size || hex(md.digest()) != r.sha256 || !part.renameTo(dest)) {
             part.delete()
-            error("הקובץ לא ירד בשלמותו. נסו שוב בעוד כמה דקות.")
+            error(tr("ההורדה לא הושלמה. נסו שוב בעוד כמה דקות.", "The download is incomplete. Try again in a few minutes."))
         }
         return dest
     }

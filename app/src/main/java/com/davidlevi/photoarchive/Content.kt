@@ -25,15 +25,15 @@ object Kind {
     const val TEXT = 16
 
     /** Filter choices: label and bit (0 = everything, -1 = analysed but none, -2 = not analysed yet). */
-    val CHOICES = listOf(
-        "כל התוכן" to 0,
-        "אנשים" to PEOPLE,
-        "חיות" to ANIMALS,
-        "נוף וטבע" to NATURE,
-        "אוכל" to FOOD,
-        "מסמכים וטקסט" to TEXT,
-        "אחר" to -1,
-        "עדיין לא נותח" to -2
+    val CHOICES: List<Pair<String, Int>> get() = listOf(
+        tr("כל התוכן", "All content") to 0,
+        tr("אנשים", "People") to PEOPLE,
+        tr("בעלי חיים", "Animals") to ANIMALS,
+        tr("נוף וטבע", "Nature") to NATURE,
+        tr("אוכל", "Food") to FOOD,
+        tr("מסמכים וטקסט", "Documents & text") to TEXT,
+        tr("אחר", "Other") to -1,
+        tr("עוד לא מוינו", "Not sorted yet") to -2
     )
 
     fun matches(kinds: Int, choice: Int) = when (choice) {
