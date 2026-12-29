@@ -47,6 +47,10 @@ class Archive private constructor(ctx: Context) {
         get() = prefs.getInt("columns", 4)
         set(v) { prefs.edit().putInt("columns", v).apply() }
 
+    /** Show only what is needed day to day. Hides things and changes no setting. */
+    var simple: Boolean
+        get() = prefs.getBoolean("simple", false)
+        set(v) { prefs.edit().putBoolean("simple", v).apply() }
     /** Open the app on "manage" instead of the photos. */
     var startOnManage: Boolean
         get() = prefs.getBoolean("startOnManage", false)

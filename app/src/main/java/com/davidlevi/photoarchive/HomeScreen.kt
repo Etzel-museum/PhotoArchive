@@ -3,23 +3,46 @@ package com.davidlevi.photoarchive
 import android.os.Environment
 import android.os.StatFs
 import android.view.View
+import android.widget.LinearLayout
 
 /**
  * The "manage" tab: how the backup stands on top, then the storage, then everything that can be done, by subject.
+ * In the simple mode only the backup and the trash; the rest is one tap away, as the same screen with [full].
  */
-class HomeScreen(a: MainActivity) : Screen(a) {
+class HomeScreen(a: MainActivity, private val full: Boolean = false) : Screen(a) {
     /** Holds the progress of a job that runs in the background. */
     private val running = a.vbox()
     private val status = a.vbox()
     private val storage = a.card()
-    private val trashRow = a.row(tr("אשפה", "Trash"), icon = R.drawable.ic_trash, tint = pal.coral) { a.push(TrashScreen(a)) }
+    private lateinit var trashRow: Row
     override val view: View
+    private val body: LinearLayout
+    /** What is built now. */
+    private var simple = false
 
     init {
-        val (v, body) = a.page(tr("ניהול", "Manage"), back = false)
+        val (v, b) = a.page(if (full) tr("כל האפשרויות", "All options") else tr("ניהול", "Manage"), back = full)
         view = v
+        body = b
+        build()
+    }
+
+    private fun build() {
+        simple = a.archive.simple && !full
+        body.removeAllViews()
+        trashRow = a.row(tr("אשפה", "Trash"), icon = R.drawable.ic_trash, tint = pal.coral) { a.push(TrashScreen(a)) }
         body.addView(running, lp(MATCH, WRAP))
         body.addView(status, lp(MATCH, WRAP))
+        if (simple) {
+            body.addView(a.button(tr("גיבוי עכשיו", "Back up now"), pal, pal.accentFill) {
+                if (BackupConfig(a).pcReady) backupToPc(a) { onShow() } else a.push(BackupScreen(a))
+            }, lp(MATCH, WRAP).apply { topMargin = a.dpi(16); bottomMargin = a.dpi(20) })
+            body.addView(a.list().apply {
+                addRow(a, trashRow)
+                addRow(a, a.row(tr("כל האפשרויות", "All options"), null, R.drawable.ic_settings, pal.gray) { a.push(HomeScreen(a, full = true)) })
+            }, lp(MATCH, WRAP))
+            return
+        }
         body.addView(storage, lp(MATCH, WRAP).apply { topMargin = a.dpi(12) })
 
         body.addView(a.heading(tr("תמונות וסרטונים", "Photos & videos")))
@@ -35,6 +58,10 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             addRow(a, a.row(
                 tr("ייבוא מ-Google Photos", "Import from Google Photos"), null, R.drawable.ic_cloud, pal.purple
             ) { a.push(TakeoutScreen(a)) })
+            addRow(a, a.row(
+                tr("מיון לפי תוכן", "Sort by content"), tr("אנשים, בעלי חיים, נוף, אוכל ומסמכים", "People, animals, nature, food and documents"),
+                R.drawable.ic_photos, pal.blue
+            ) { a.push(ContentScreen(a)) })
         }, lp(MATCH, WRAP))
 
         body.addView(a.heading(tr("אחסון", "Storage")))
@@ -55,6 +82,7 @@ class HomeScreen(a: MainActivity) : Screen(a) {
     private class Space(val items: Int, val bytes: Long, val free: Long, val total: Long, val trash: Archive.TrashInfo)
 
     override fun onShow() {
+        if (simple != (a.archive.simple && !full)) build()
         running.removeAllViews()
         a.hiddenJobCard()?.let { running.addView(it, lp(MATCH, WRAP).apply { bottomMargin = a.dpi(12) }) }
         showBackup()
@@ -85,7 +113,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
 
     private fun setStatus(t: Tint, icon: Int, title: String, sub: String?) {
         status.removeAllViews()
-        status.addView(a.statusCard(t, icon, title, sub) { a.push(BackupScreen(a)) }, lp(MATCH, WRAP))
+        // In the simple mode there is a button for it, and no more to choose.
+        status.addView(a.statusCard(t, icon, title, sub, if (simple) null else ({ a.push(BackupScreen(a)) })), lp(MATCH, WRAP))
     }
 
     /** Grows with every showing, so a count that was started for an earlier one is dropped. */
@@ -99,7 +128,8 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         val cfg = BackupConfig(a)
         val last = maxOf(cfg.lastPc, cfg.lastDisk)
         val t = ++ticket
-        val lastText = tr("גיבוי אחרון: ${fmtWhen(last)}", "Last backup: ${fmtWhen(last)}")
+        val lastText = tr("גיבוי אחרון: ${fmtWhen(last)}", "Last backup: ${fmtWhen(last)}") +
+            if (simple && cfg.backupLate) tr("\nחברו את הטלפון לטעינה ליד המחשב, ולחצו על „גיבוי עכשיו“.", "\nCharge the phone near the PC and tap \"Back up now\".") else ""
         val warn = R.drawable.ic_warning
         when {
             last == 0L && !cfg.pcReady ->

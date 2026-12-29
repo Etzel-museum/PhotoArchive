@@ -8,6 +8,64 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import java.io.File
 
+/** Backs up to the PC and shows how it went; also for the button of the simple mode. [after]: the screen shows the new state. */
+fun backupToPc(a: MainActivity, after: () -> Unit) {
+    val cfg = BackupConfig(a)
+    if (a.busy()) return
+    val p = a.Progress(tr("גיבוי למחשב", "PC backup"), canHide = true)
+    a.job(tr("גיבוי למחשב", "PC backup"), {
+        p.update(tr("מתחבר למחשב", "Connecting to the PC"), 0, 0)
+        SmbTarget.openSaved(a, cfg).use { t ->
+            val owner = Backup.checkOwner(t, cfg.name, cfg)
+            if (owner == Backup.Owner.OTHER_PHONE) {
+                error(tr(
+                    "במחשב כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר. אפשר לבחור שם אחר ב„פרטי החיבור“.",
+                    "The PC already has a backup named \"${cfg.name}\" from another phone. Choose another name in \"Connection details\"."
+                ))
+            }
+            p.update(tr("מחפש פריטים חדשים", "Looking for new items"), 0, 0)
+            val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
+            cfg.pcDest = key
+            val r = Backup.run(a.archive, cfg, t, key, { d, n -> p.update(tr("גובו", "Backed up"), d, n) }, { p.cancel.get() })
+            if (r.left == 0) {
+                Backup.record(cfg, r, disk = false)
+                if (cfg.deleteMode != 0) p.update(tr("מפנה מקום בטלפון", "Freeing up space on the phone"), 0, 0)
+                Backup.autoDelete(a.archive, cfg, t, key, r) { p.cancel.get() }
+            } else {
+                cfg.lastError = r.stopReason
+            }
+            r
+        }
+    }, p) { r -> showBackupResult(a, r, after) }
+}
+
+private fun showBackupResult(a: MainActivity, r: Backup.Result, after: () -> Unit) {
+    a.rescan(r.deletedPaths)
+    val lines = mutableListOf(tr("${nItems(r.copied)} גובו · ${fmtSize(r.bytes)}", "${nItems(r.copied)} backed up · ${fmtSize(r.bytes)}"))
+    if (r.failed > 0) lines += "${r.failedText()}. " + tr("ייכללו בגיבוי הבא.", "Included in the next backup.")
+    if (r.left > 0) lines += tr("נשארו: ${nItems(r.left)}", "Left: ${nItems(r.left)}")
+    r.stopReason?.let { lines += "\n$it" }
+    if (r.tooBig > 0) lines += "\n" + tr(
+        "${nFiles(r.tooBig)} מעל 4GB לא הועתקו, כי הכונן בפורמט FAT32. אפשר לגבות אותם למחשב, " +
+            "או לפרמט את הכונן ל-exFAT (הפרמוט מוחק את כל מה שעל הכונן).",
+        "${nFiles(r.tooBig)} over 4GB not copied, because the drive is formatted as FAT32. Back them up to the PC, " +
+            "or format the drive as exFAT (formatting erases everything on the drive)."
+    )
+    if (r.copied == 0 && r.failed == 0 && r.left == 0 && r.tooBig == 0) lines[0] = tr("אין פריטים חדשים. הכול כבר מגובה.", "No new items. Everything is already backed up.")
+    if (r.deleted > 0) lines += tr(
+        "${nItems(r.deleted)} נמחקו מהטלפון ונשארו בגיבוי · ${fmtSize(r.freed)}",
+        "${nItems(r.deleted)} deleted from the phone and kept in the backup · ${fmtSize(r.freed)}"
+    )
+    val title = when {
+        r.left > 0 -> tr("הגיבוי לא הושלם", "The backup isn't complete")
+        r.failed + r.tooBig > 0 -> tr("הגיבוי הסתיים, חלק מהקבצים לא הועתקו", "Backup finished, some files weren't copied")
+        else -> tr("הגיבוי הסתיים", "Backup complete")
+    }
+    AlertDialog.Builder(a).setTitle(title).setMessage(lines.joinToString("\n"))
+        .setPositiveButton(OK, null).show()
+    after()
+}
+
 /** Backup to the home PC (automatic) and to a disk plugged into the phone; deleting what is backed up. */
 class BackupScreen(a: MainActivity) : Screen(a) {
     private val cfg = BackupConfig(a)
@@ -129,34 +187,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         ) { cfg.includeWa = it; build() })
     }
 
-    private fun runPc() {
-        if (a.busy()) return
-        val p = a.Progress(tr("גיבוי למחשב", "PC backup"), canHide = true)
-        a.job(tr("גיבוי למחשב", "PC backup"), {
-            p.update(tr("מתחבר למחשב", "Connecting to the PC"), 0, 0)
-            SmbTarget.openSaved(a, cfg).use { t ->
-                val owner = Backup.checkOwner(t, cfg.name, cfg)
-                if (owner == Backup.Owner.OTHER_PHONE) {
-                    error(tr(
-                        "במחשב כבר יש גיבוי בשם „${cfg.name}“ מטלפון אחר. אפשר לבחור שם אחר ב„פרטי החיבור“.",
-                        "The PC already has a backup named \"${cfg.name}\" from another phone. Choose another name in \"Connection details\"."
-                    ))
-                }
-                p.update(tr("מחפש פריטים חדשים", "Looking for new items"), 0, 0)
-                val key = Backup.destKey(a.archive, t, cfg.name, owner, "pc")
-                cfg.pcDest = key
-                val r = Backup.run(a.archive, cfg, t, key, { d, n -> p.update(tr("גובו", "Backed up"), d, n) }, { p.cancel.get() })
-                if (r.left == 0) {
-                    Backup.record(cfg, r, disk = false)
-                    if (cfg.deleteMode != 0) p.update(tr("מפנה מקום בטלפון", "Freeing up space on the phone"), 0, 0)
-                    Backup.autoDelete(a.archive, cfg, t, key, r) { p.cancel.get() }
-                } else {
-                    cfg.lastError = r.stopReason
-                }
-                r
-            }
-        }, p) { r -> done(r) }
-    }
+    private fun runPc() = backupToPc(a) { build() }
 
     private fun pickVerify() {
         // Real buttons: as a plain list, the two choices looked like an explanation with nothing to press but "cancel".
@@ -241,32 +272,7 @@ class BackupScreen(a: MainActivity) : Screen(a) {
         return lines.joinToString("\n")
     }
 
-    private fun done(r: Backup.Result) {
-        a.rescan(r.deletedPaths)
-        val lines = mutableListOf(tr("${nItems(r.copied)} גובו · ${fmtSize(r.bytes)}", "${nItems(r.copied)} backed up · ${fmtSize(r.bytes)}"))
-        if (r.failed > 0) lines += "${r.failedText()}. " + tr("ייכללו בגיבוי הבא.", "Included in the next backup.")
-        if (r.left > 0) lines += tr("נשארו: ${nItems(r.left)}", "Left: ${nItems(r.left)}")
-        r.stopReason?.let { lines += "\n$it" }
-        if (r.tooBig > 0) lines += "\n" + tr(
-            "${nFiles(r.tooBig)} מעל 4GB לא הועתקו, כי הכונן בפורמט FAT32. אפשר לגבות אותם למחשב, " +
-                "או לפרמט את הכונן ל-exFAT (הפרמוט מוחק את כל מה שעל הכונן).",
-            "${nFiles(r.tooBig)} over 4GB not copied, because the drive is formatted as FAT32. Back them up to the PC, " +
-                "or format the drive as exFAT (formatting erases everything on the drive)."
-        )
-        if (r.copied == 0 && r.failed == 0 && r.left == 0 && r.tooBig == 0) lines[0] = tr("אין פריטים חדשים. הכול כבר מגובה.", "No new items. Everything is already backed up.")
-        if (r.deleted > 0) lines += tr(
-            "${nItems(r.deleted)} נמחקו מהטלפון ונשארו בגיבוי · ${fmtSize(r.freed)}",
-            "${nItems(r.deleted)} deleted from the phone and kept in the backup · ${fmtSize(r.freed)}"
-        )
-        val title = when {
-            r.left > 0 -> tr("הגיבוי לא הושלם", "The backup isn't complete")
-            r.failed + r.tooBig > 0 -> tr("הגיבוי הסתיים, חלק מהקבצים לא הועתקו", "Backup finished, some files weren't copied")
-            else -> tr("הגיבוי הסתיים", "Backup complete")
-        }
-        AlertDialog.Builder(a).setTitle(title).setMessage(lines.joinToString("\n"))
-            .setPositiveButton(OK, null).show()
-        build()
-    }
+    private fun done(r: Backup.Result) = showBackupResult(a, r) { build() }
 
     // ---- disk ----
 

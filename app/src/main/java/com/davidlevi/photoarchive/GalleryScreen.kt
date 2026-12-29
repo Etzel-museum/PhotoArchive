@@ -336,6 +336,7 @@ class GalleryScreen(
         setChip(kindChip, Kind.CHOICES.first { it.second == kind }.first, kind != 0)
         val more = listOf(place != 0, type != 0, src != null, group != null, bySize).count { it }
         setChip(moreChip, tr("סינון", "Filters") + if (more == 0) "" else " ($more)", more > 0)
+        moreChip.visibility = if (more == 0 && a.archive.simple) View.GONE else View.VISIBLE
         clearChip.text = tr("ניקוי ✕", "Clear ✕")
         clearChip.visibility = if (more > 0 || year != null || kind != 0) View.VISIBLE else View.GONE
         // A content filter over photos that aren't sorted yet would look like there are hardly any.

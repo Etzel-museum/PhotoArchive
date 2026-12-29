@@ -61,6 +61,10 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
                         build()
                     }.show()
             })
+            addRow(a, SwitchRow(
+                a, tr("מצב פשוט", "Simple mode"),
+                tr("רק מה שצריך ביומיום. ההגדרות לא משתנות.", "Only what you need day to day. No settings are changed."), a.archive.simple
+            ) { a.archive.simple = it })
         }, lp(MATCH, WRAP))
 
         body.addView(a.heading(tr("ארכיון", "Archive")))
@@ -83,8 +87,8 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         AlertDialog.Builder(a).setTitle("שפה / Language")
             .setSingleChoiceItems(arrayOf("עברית", "English"), if (Lang.en) 1 else 0) { d, i ->
                 d.dismiss()
-                // All the screens are built again, and a running job's window would be lost with them.
-                if ((i == 1) == Lang.en || a.busy()) return@setSingleChoiceItems
+                // All the screens are built again; a job that runs in the background goes on, and is shown on the new ones.
+                if ((i == 1) == Lang.en) return@setSingleChoiceItems
                 Lang.choose(a, i == 1)
                 a.recreate()
             }

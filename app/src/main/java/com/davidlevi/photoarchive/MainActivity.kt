@@ -40,6 +40,19 @@ fun Context.hasStorageAccess(): Boolean =
  */
 object Jobs {
     val current = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    /** What is known of a job with a progress window, apart from any window: Android may close the app's screen while the job goes on. */
+    class Live(val title: String, val canStop: Boolean) {
+        val cancel = AtomicBoolean(false)
+        @Volatile var what = tr("מתחיל…", "Starting…")
+        @Volatile var done = 0
+        @Volatile var total = 0
+        /** Where it is shown now. */
+        @Volatile var view: MainActivity.Progress? = null
+    }
+
+    /** The running job, if it has a progress window. */
+    @Volatile var live: Live? = null
 }
 
 /** A full-screen page; MainActivity keeps them on a back stack. */
@@ -171,6 +184,8 @@ class MainActivity : Activity() {
             Takeout.backfillGoogleMarks(archive)
         }) {}
         AutoWork.schedule(this)
+        // The screen was closed (or built again in another language) while a job went on: show its progress here.
+        if (hiddenProgress == null) Jobs.live?.let { hiddenProgress = Progress(it.title, it.canStop, canHide = true, from = it) }
         push(RootScreen(this))
     }
 
@@ -244,6 +259,7 @@ class MainActivity : Activity() {
         if (progress != null) {
             askNotifications()
             progress.background = true
+            Jobs.live = progress.live
             JobService.start(applicationContext, name, if (progress.canStop) progress.cancel else null)
         }
         Thread {
@@ -252,10 +268,20 @@ class MainActivity : Activity() {
             if (progress != null) JobService.stop(
                 applicationContext, visible, r.exceptionOrNull()?.let { errorText(it) }, hasSummary = !isDestroyed
             )
+            if (progress != null) Jobs.live = null
             Jobs.current.set(null)
             ui.post {
+                val shown = progress?.live?.view
+                val hidden = shown != null && shown.hidden
+                shown?.close()
                 progress?.close()
-                if (isDestroyed) return@post
+                if (isDestroyed) {
+                    // The summary belonged to a screen that is gone; the one that took its place says only how it ended.
+                    shown?.host?.takeIf { it !== this && !it.isDestroyed }?.jobEnded(name, r.exceptionOrNull())
+                    return@post
+                }
+                // The screen in front may still show how things stood during the job.
+                if (hidden) stack.lastOrNull()?.onShow()
                 r.onSuccess(done).onFailure {
                     // A window, not a passing message: whoever left the app meanwhile should still see it.
                     if (progress == null) toast(errorText(it))
@@ -265,6 +291,13 @@ class MainActivity : Activity() {
             }
         }.start()
         return true
+    }
+
+    private fun jobEnded(name: String, e: Throwable?) {
+        stack.lastOrNull()?.onShow()
+        if (e == null) toast(tr("$name: הסתיים", "$name: done"))
+        else AlertDialog.Builder(this).setTitle(tr("$name: לא הושלם", "$name: not completed")).setMessage(errorText(e))
+            .setPositiveButton(OK, null).show()
     }
 
     /** The window of a running job that was sent to the background; trying to start another job shows it again. */
@@ -279,9 +312,13 @@ class MainActivity : Activity() {
     /**
      * A "working…" window with a bar and a stop button, the same for every long job. Keeps the screen on while open.
      * With [canHide] it can be closed while the job goes on, and the app used meanwhile (the notification shows the progress).
+     * [from]: a job that already runs, started by an earlier screen; begins as a card, without a window.
      */
-    inner class Progress(private val title: String, val canStop: Boolean = true, canHide: Boolean = false) {
-        val cancel = AtomicBoolean(false)
+    inner class Progress(private val title: String, val canStop: Boolean = true, canHide: Boolean = false, from: Jobs.Live? = null) {
+        val live = from ?: Jobs.Live(title, canStop)
+        val host: MainActivity get() = this@MainActivity
+        val cancel: AtomicBoolean get() = live.cancel
+        val hidden: Boolean get() = hiddenProgress === this
         /** Also shown in the notification ([JobService]). */
         @Volatile var background = false
         private val text = label(tr("מתחיל…", "Starting…"), 15f, pal.text)
@@ -302,10 +339,14 @@ class MainActivity : Activity() {
                 if (canStop) setNegativeButton(tr("עצירה", "Stop")) { _, _ -> cancel.set(true); toast(tr("עוצר…", "Stopping…")) }
                 if (canHide) setPositiveButton(tr("המשך ברקע", "Run in background")) { _, _ -> hide() }
             }
-            .show()
+            .create()
 
         init {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            live.view = this
+            if (from == null) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                dlg.show()
+            } else if (from.total > 0) render(from.what, from.done, from.total)
         }
 
         private fun hide() {
@@ -357,10 +398,15 @@ class MainActivity : Activity() {
         /** From any thread. [total] 0 = length unknown. */
         fun update(what: String, done: Int, total: Int) {
             if (background) JobService.update(applicationContext, what, done, total)
-            show(what, done, total)
+            live.what = what
+            live.done = done
+            live.total = total
+            // Maybe on a newer screen than the one that started the job.
+            val v = live.view ?: this
+            post { v.render(what, done, total) }
         }
 
-        private fun show(what: String, done: Int, total: Int) = post {
+        private fun render(what: String, done: Int, total: Int) {
             bar.isIndeterminate = total == 0
             if (total > 0) { bar.max = total; bar.progress = done }
             text.text = if (total > 0) tr("$what: ${fmtCount(done)} מתוך ${fmtCount(total)}", "$what: ${fmtCount(done)} of ${fmtCount(total)}") else "$what…"
